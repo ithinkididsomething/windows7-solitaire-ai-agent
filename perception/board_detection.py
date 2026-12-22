@@ -114,8 +114,25 @@ def _find_card_bands(
     if active_rows.size < max(10, int(card_height * 0.25)):
         return []
 
-    top_y = y1 + int(active_rows[0])
-    bottom_y = y1 + int(active_rows[-1])
+    # Take the FIRST contiguous non-felt block (allowing tiny <=6px gaps for rounded corners/borders).
+    # Never jump across empty green felt to the bottom status bar!
+    start_r = int(active_rows[0])
+    end_r = start_r
+    gap = 0
+    for r in range(start_r + 1, len(row_fill)):
+        if row_fill[r] > 0.38:
+            end_r = r
+            gap = 0
+        else:
+            gap += 1
+            if gap > 6:
+                break
+
+    if end_r - start_r < max(10, int(card_height * 0.25)):
+        return []
+
+    top_y = y1 + start_r
+    bottom_y = y1 + end_r
     total_h = bottom_y - top_y
 
     # Single card column check — only return early when there's NO blue card back above a white top.
