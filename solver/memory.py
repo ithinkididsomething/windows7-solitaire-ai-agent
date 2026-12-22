@@ -19,8 +19,8 @@ class SessionMemory:
     """Tracks seen waste cards, visited board hashes, and consecutive no-progress draws."""
 
     log_path: Path = DEFAULT_MEMORY_PATH
-    max_no_progress_draws: int = 32
-    max_state_repeats: int = 3
+    max_no_progress_draws: int = 28
+    max_state_repeats: int = 2
 
     seen_waste_order: list[int] = field(default_factory=list)
     seen_waste_set: set[int] = field(default_factory=set)
@@ -87,13 +87,17 @@ class SessionMemory:
         )
 
     def should_stop_for_loop(self, state_id: str) -> str | None:
-        """Loop guard calibrated to allow a full stock pass before declaring a draw loop."""
+        """Stops the instant an exact board state repeats after a stock pass with zero progress.
+
+        Allows a full first pass (every new waste card has a unique state_id),
+        then stops immediately on the first exact repeat instead of looping forever.
+        """
         if self.draws_since_progress >= self.max_no_progress_draws:
             return f"Reached {self.draws_since_progress} consecutive stock draws with no playable progress."
-        if self.waste_cycles_detected >= 2 and self.draws_since_progress >= 16:
+        if self.visited_states.get(state_id, 0) >= self.max_state_repeats and self.draws_since_progress >= 5:
+            return f"Full stock pass completed with zero progress (exact state {state_id[:8]} repeated)."
+        if self.waste_cycles_detected >= 2 and self.draws_since_progress >= 10:
             return f"Stock/waste cycle detected ({self.waste_cycles_detected} repeats) with no progress."
-        if self.visited_states.get(state_id, 0) >= self.max_state_repeats and self.draws_since_progress >= 8:
-            return f"Board state {state_id[:8]} repeated {self.visited_states[state_id]} times."
         return None
 
     def _persist(self, record: dict) -> None:
