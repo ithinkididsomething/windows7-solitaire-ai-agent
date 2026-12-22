@@ -66,6 +66,13 @@ class DecisionResult:
     selected_move: Move | None
     selected_fast_move: FastMove | None
 
+    def pick_best_allowed(self, blocked_move_strs: set[str]) -> RankedCandidate | None:
+        """Walks down ranked candidates from optimal (#1) to lowest until an allowed move is found."""
+        for cand in self.ranked_moves:
+            if cand.move_str not in blocked_move_strs:
+                return cand
+        return None
+
     def to_dict(self) -> dict:
         return {
             "state_id": self.state_id,

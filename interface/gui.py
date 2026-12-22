@@ -639,7 +639,7 @@ class SolitaireAgentGUI:
                     insight = self.analytics.record(recon.state)
                     decision = self.engine.decide_from_game_state(
                         recon.state,
-                        top_k=5,
+                        top_k=max(5, len(legal)),
                         avoid_hashes=visited_zhashes,
                     )
                     visited_zhashes.add(int(decision.state_id, 16))
@@ -652,19 +652,32 @@ class SolitaireAgentGUI:
 
                     loop_reason = self.memory.should_stop_for_loop(decision.state_id)
                     if loop_reason is not None:
-                        self._log(f"MEMORY LOOP GUARD: {loop_reason}")
-                        self._set_status("Stopped: draw loop", "#78350f", "#fde68a")
+                        self._log(f"DRAW LOOP — CLOSING AUTOPLAY: {loop_reason}")
+                        self._set_status("Draw loop — closing", "#7f1d1d", "#fecaca")
+                        self.root.after(250, self.root.destroy)
                         break
 
                     if insight.newly_revealed:
                         self._log(f"  NEWLY REVEALED: {', '.join(insight.newly_revealed)}")
-                    if decision.selected_move is None:
+                    # Walk down ranked candidates from optimal (#1) -> lower -> lower if looping
+                    chosen_cand = decision.ranked_moves[0] if decision.ranked_moves else None
+                    if chosen_cand is None:
                         self._log("No viable moves found. Stopping.")
                         self._set_status("No path found", "#7f1d1d", "#fecaca")
                         break
+                    # Skip draw/recycle only if a non-draw lower-ranked legal move exists and isn't a loop
+                    if chosen_cand.move.kind in (5, 6) and len(decision.ranked_moves) > 1:
+                        alt = next(
+                            (c for c in decision.ranked_moves[1:] if c.move.kind not in (5, 6) and c.risk_penalty < 400.0),
+                            None,
+                        )
+                        if alt is not None:
+                            self._log(f"  Stepping down from draw to #{alt.rank}: {alt.move_str}")
+                            chosen_cand = alt
 
-                    move = decision.selected_move
-                    conf = decision.ranked_moves[0].confidence if decision.ranked_moves else 0.0
+                    from engine.fast_state import fast_move_to_move, from_game_state
+                    move = fast_move_to_move(from_game_state(recon.state), chosen_cand.move)
+                    conf = chosen_cand.confidence
                     expected = apply_move(recon.state, move)
                     outcome = self.executor.execute(recon.state, move, recon)
                     if not outcome.issued:
