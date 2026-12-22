@@ -669,7 +669,12 @@ class SolitaireAgentGUI:
 
                     similar, sim_reason = self.loop_ctrl.is_similar_to_recent(chosen_cand.move)
                     if similar:
-                        alt = self.loop_ctrl.select_loop_breaking_move(decision.ranked_moves)
+                        # Never escape a loop by pulling cards back from foundation or picking a -500 revisit move
+                        safe_pool = [
+                            c for c in decision.ranked_moves
+                            if c.move.kind != 4 and c.risk_penalty < 400.0
+                        ]
+                        alt = self.loop_ctrl.select_loop_breaking_move(safe_pool)
                         if alt is not None:
                             self._log(f"  LOOP BREAKER ({sim_reason}) -> #{alt.rank}: {alt.move_str}")
                             chosen_cand = alt
@@ -681,7 +686,6 @@ class SolitaireAgentGUI:
                     from engine.fast_state import fast_move_to_move, from_game_state
                     move = fast_move_to_move(from_game_state(recon.state), chosen_cand.move)
                     conf = chosen_cand.confidence
-                    self.loop_ctrl.record_move(chosen_cand.move)
                     expected = apply_move(recon.state, move)
                     outcome = self.executor.execute(recon.state, move, recon)
                     if not outcome.issued:
@@ -714,6 +718,8 @@ class SolitaireAgentGUI:
                     self._log("  " + ver.summary())
                     if ver.verified:
                         consecutive_replans = 0
+                        # Only record moves in loop_ctrl once execution is verified on screen!
+                        self.loop_ctrl.record_move(chosen_cand.move)
                         self._last_state = after_recon.state
                         # Reuse the already-captured & reconstructed post-move state next turn!
                         cached_img = after_img
