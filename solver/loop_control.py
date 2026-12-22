@@ -213,7 +213,7 @@ class LoopController:
     def record_move(self, move: FastMove) -> None:
         self.recent_moves.append(move)
 
-    def is_similar_to_recent(self, move: FastMove, window: int = 6) -> tuple[bool, str]:
+    def is_similar_to_recent(self, move: FastMove, window: int = 10) -> tuple[bool, str]:
         """Checks if `move` repeats or resembles recent moves (same card bounce, pile ping-pong, or draw loop)."""
         recent = list(self.recent_moves)[-window:]
         if not recent:
@@ -250,10 +250,10 @@ class LoopController:
             if pair_hits >= 2:
                 return True, "Repeated back-and-forth between the same two piles"
 
-        # 5. Repeatedly drawing/recycling stock cards on a loop
+        # 5. Repeatedly drawing/recycling stock cards on a loop (allow full Draw-3 pass first)
         if move.kind in (5, 6):
-            tail_draws = sum(1 for m in recent[-3:] if m.kind in (5, 6))
-            if tail_draws >= 3:
+            tail_draws = sum(1 for m in recent[-8:] if m.kind in (5, 6))
+            if tail_draws >= 8:
                 return True, "Repeated stock drawing loop"
 
         return False, ""

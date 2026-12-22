@@ -171,9 +171,9 @@ def test_loop_breaker_skips_same_card_bounce_and_draw_loop():
     picked = ctrl.select_loop_breaking_move([cand_bounce, cand_fresh])
     assert picked is cand_fresh
 
-    # Repeated draw loop detection
+    # Repeated draw loop detection (only after a full pass of 8 draws)
     ctrl2 = LoopController()
-    for _ in range(3):
+    for _ in range(8):
         ctrl2.record_move(FastMove(MV_DRAW, 0, 0, -1, 3, -1, False))
     sim, reason = ctrl2.is_similar_to_recent(FastMove(MV_DRAW, 0, 0, -1, 3, -1, False))
     assert sim is True

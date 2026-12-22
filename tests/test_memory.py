@@ -24,11 +24,16 @@ def test_memory_detects_draw_loop_and_resets_on_progress(tmp_path: Path):
 
 def test_memory_detects_repeated_waste_cycle(tmp_path: Path):
     mem = SessionMemory(log_path=tmp_path / "mem2.jsonl", max_no_progress_draws=40)
-    seq = [Card(HEARTS, 2, True), Card(HEARTS, 5, True), Card(HEARTS, 2, True), Card(HEARTS, 5, True)]
+    seq = [
+        Card(HEARTS, 2, True), Card(HEARTS, 5, True),
+        Card(HEARTS, 2, True), Card(HEARTS, 5, True),
+        Card(HEARTS, 2, True), Card(HEARTS, 5, True),
+    ]
     for i, c in enumerate(seq):
         mem.record_state(f"s{i}", c)
         mem.record_move(f"s{i}", "draw_stock", "Draw", 35.0, 200, 0.85)
         mem.record_move(f"s{i}", "draw_stock", "Draw", 35.0, 200, 0.85)
-    reason = mem.should_stop_for_loop("s3")
+        mem.record_move(f"s{i}", "draw_stock", "Draw", 35.0, 200, 0.85)
+    reason = mem.should_stop_for_loop("s5")
     assert reason is not None
     assert "cycle" in reason.lower()
