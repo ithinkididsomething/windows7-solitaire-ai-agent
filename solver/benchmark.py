@@ -65,7 +65,7 @@ def run_benchmark(
             seen_hashes[fs.zhash] = seen_hashes.get(fs.zhash, 0) + 1
             if seen_hashes[fs.zhash] >= 4:
                 break
-            dec = engine.decide(fs, top_k=5)
+            dec = engine.decide(fs, top_k=5, avoid_hashes=set(seen_hashes.keys()))
             decision_times.append(dec.decision_time_ms)
             states_list.append(dec.search_states)
             if dec.selected_fast_move is None:
