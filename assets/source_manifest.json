@@ -1,0 +1,322 @@
+{
+  "source_name": "hayeah/playing-cards-assets",
+  "source_url": "https://github.com/hayeah/playing-cards-assets",
+  "raw_base_url": "https://raw.githubusercontent.com/hayeah/playing-cards-assets/master/png",
+  "license": "Public Domain (vector-playing-cards / SVG-cards derived)",
+  "purpose": "Offline visual reference database for rank/suit fallback classification only.",
+  "card_count": 52,
+  "cards": [
+    {
+      "suit": "hearts",
+      "rank": "ace",
+      "path": "assets\\card_references\\hearts\\ace_of_hearts.png",
+      "bytes": 15446
+    },
+    {
+      "suit": "hearts",
+      "rank": "2",
+      "path": "assets\\card_references\\hearts\\2_of_hearts.png",
+      "bytes": 6066
+    },
+    {
+      "suit": "hearts",
+      "rank": "3",
+      "path": "assets\\card_references\\hearts\\3_of_hearts.png",
+      "bytes": 7683
+    },
+    {
+      "suit": "hearts",
+      "rank": "4",
+      "path": "assets\\card_references\\hearts\\4_of_hearts.png",
+      "bytes": 7998
+    },
+    {
+      "suit": "hearts",
+      "rank": "5",
+      "path": "assets\\card_references\\hearts\\5_of_hearts.png",
+      "bytes": 9823
+    },
+    {
+      "suit": "hearts",
+      "rank": "6",
+      "path": "assets\\card_references\\hearts\\6_of_hearts.png",
+      "bytes": 11220
+    },
+    {
+      "suit": "hearts",
+      "rank": "7",
+      "path": "assets\\card_references\\hearts\\7_of_hearts.png",
+      "bytes": 11507
+    },
+    {
+      "suit": "hearts",
+      "rank": "8",
+      "path": "assets\\card_references\\hearts\\8_of_hearts.png",
+      "bytes": 13721
+    },
+    {
+      "suit": "hearts",
+      "rank": "9",
+      "path": "assets\\card_references\\hearts\\9_of_hearts.png",
+      "bytes": 14610
+    },
+    {
+      "suit": "hearts",
+      "rank": "10",
+      "path": "assets\\card_references\\hearts\\10_of_hearts.png",
+      "bytes": 15768
+    },
+    {
+      "suit": "hearts",
+      "rank": "jack",
+      "path": "assets\\card_references\\hearts\\jack_of_hearts.png",
+      "bytes": 83311
+    },
+    {
+      "suit": "hearts",
+      "rank": "queen",
+      "path": "assets\\card_references\\hearts\\queen_of_hearts.png",
+      "bytes": 82286
+    },
+    {
+      "suit": "hearts",
+      "rank": "king",
+      "path": "assets\\card_references\\hearts\\king_of_hearts.png",
+      "bytes": 90389
+    },
+    {
+      "suit": "diamonds",
+      "rank": "ace",
+      "path": "assets\\card_references\\diamonds\\ace_of_diamonds.png",
+      "bytes": 12290
+    },
+    {
+      "suit": "diamonds",
+      "rank": "2",
+      "path": "assets\\card_references\\diamonds\\2_of_diamonds.png",
+      "bytes": 5994
+    },
+    {
+      "suit": "diamonds",
+      "rank": "3",
+      "path": "assets\\card_references\\diamonds\\3_of_diamonds.png",
+      "bytes": 7685
+    },
+    {
+      "suit": "diamonds",
+      "rank": "4",
+      "path": "assets\\card_references\\diamonds\\4_of_diamonds.png",
+      "bytes": 8009
+    },
+    {
+      "suit": "diamonds",
+      "rank": "5",
+      "path": "assets\\card_references\\diamonds\\5_of_diamonds.png",
+      "bytes": 9906
+    },
+    {
+      "suit": "diamonds",
+      "rank": "6",
+      "path": "assets\\card_references\\diamonds\\6_of_diamonds.png",
+      "bytes": 11199
+    },
+    {
+      "suit": "diamonds",
+      "rank": "7",
+      "path": "assets\\card_references\\diamonds\\7_of_diamonds.png",
+      "bytes": 11447
+    },
+    {
+      "suit": "diamonds",
+      "rank": "8",
+      "path": "assets\\card_references\\diamonds\\8_of_diamonds.png",
+      "bytes": 13385
+    },
+    {
+      "suit": "diamonds",
+      "rank": "9",
+      "path": "assets\\card_references\\diamonds\\9_of_diamonds.png",
+      "bytes": 14631
+    },
+    {
+      "suit": "diamonds",
+      "rank": "10",
+      "path": "assets\\card_references\\diamonds\\10_of_diamonds.png",
+      "bytes": 15733
+    },
+    {
+      "suit": "diamonds",
+      "rank": "jack",
+      "path": "assets\\card_references\\diamonds\\jack_of_diamonds.png",
+      "bytes": 81022
+    },
+    {
+      "suit": "diamonds",
+      "rank": "queen",
+      "path": "assets\\card_references\\diamonds\\queen_of_diamonds.png",
+      "bytes": 72371
+    },
+    {
+      "suit": "diamonds",
+      "rank": "king",
+      "path": "assets\\card_references\\diamonds\\king_of_diamonds.png",
+      "bytes": 87014
+    },
+    {
+      "suit": "clubs",
+      "rank": "ace",
+      "path": "assets\\card_references\\clubs\\ace_of_clubs.png",
+      "bytes": 15809
+    },
+    {
+      "suit": "clubs",
+      "rank": "2",
+      "path": "assets\\card_references\\clubs\\2_of_clubs.png",
+      "bytes": 4920
+    },
+    {
+      "suit": "clubs",
+      "rank": "3",
+      "path": "assets\\card_references\\clubs\\3_of_clubs.png",
+      "bytes": 6201
+    },
+    {
+      "suit": "clubs",
+      "rank": "4",
+      "path": "assets\\card_references\\clubs\\4_of_clubs.png",
+      "bytes": 6623
+    },
+    {
+      "suit": "clubs",
+      "rank": "5",
+      "path": "assets\\card_references\\clubs\\5_of_clubs.png",
+      "bytes": 8028
+    },
+    {
+      "suit": "clubs",
+      "rank": "6",
+      "path": "assets\\card_references\\clubs\\6_of_clubs.png",
+      "bytes": 9144
+    },
+    {
+      "suit": "clubs",
+      "rank": "7",
+      "path": "assets\\card_references\\clubs\\7_of_clubs.png",
+      "bytes": 9495
+    },
+    {
+      "suit": "clubs",
+      "rank": "8",
+      "path": "assets\\card_references\\clubs\\8_of_clubs.png",
+      "bytes": 11026
+    },
+    {
+      "suit": "clubs",
+      "rank": "9",
+      "path": "assets\\card_references\\clubs\\9_of_clubs.png",
+      "bytes": 11922
+    },
+    {
+      "suit": "clubs",
+      "rank": "10",
+      "path": "assets\\card_references\\clubs\\10_of_clubs.png",
+      "bytes": 13052
+    },
+    {
+      "suit": "clubs",
+      "rank": "jack",
+      "path": "assets\\card_references\\clubs\\jack_of_clubs.png",
+      "bytes": 76397
+    },
+    {
+      "suit": "clubs",
+      "rank": "queen",
+      "path": "assets\\card_references\\clubs\\queen_of_clubs.png",
+      "bytes": 86868
+    },
+    {
+      "suit": "clubs",
+      "rank": "king",
+      "path": "assets\\card_references\\clubs\\king_of_clubs.png",
+      "bytes": 82935
+    },
+    {
+      "suit": "spades",
+      "rank": "ace",
+      "path": "assets\\card_references\\spades\\ace_of_spades.png",
+      "bytes": 14351
+    },
+    {
+      "suit": "spades",
+      "rank": "2",
+      "path": "assets\\card_references\\spades\\2_of_spades.png",
+      "bytes": 4549
+    },
+    {
+      "suit": "spades",
+      "rank": "3",
+      "path": "assets\\card_references\\spades\\3_of_spades.png",
+      "bytes": 5739
+    },
+    {
+      "suit": "spades",
+      "rank": "4",
+      "path": "assets\\card_references\\spades\\4_of_spades.png",
+      "bytes": 6053
+    },
+    {
+      "suit": "spades",
+      "rank": "5",
+      "path": "assets\\card_references\\spades\\5_of_spades.png",
+      "bytes": 7412
+    },
+    {
+      "suit": "spades",
+      "rank": "6",
+      "path": "assets\\card_references\\spades\\6_of_spades.png",
+      "bytes": 8456
+    },
+    {
+      "suit": "spades",
+      "rank": "7",
+      "path": "assets\\card_references\\spades\\7_of_spades.png",
+      "bytes": 8728
+    },
+    {
+      "suit": "spades",
+      "rank": "8",
+      "path": "assets\\card_references\\spades\\8_of_spades.png",
+      "bytes": 10094
+    },
+    {
+      "suit": "spades",
+      "rank": "9",
+      "path": "assets\\card_references\\spades\\9_of_spades.png",
+      "bytes": 10931
+    },
+    {
+      "suit": "spades",
+      "rank": "10",
+      "path": "assets\\card_references\\spades\\10_of_spades.png",
+      "bytes": 11988
+    },
+    {
+      "suit": "spades",
+      "rank": "jack",
+      "path": "assets\\card_references\\spades\\jack_of_spades.png",
+      "bytes": 80001
+    },
+    {
+      "suit": "spades",
+      "rank": "queen",
+      "path": "assets\\card_references\\spades\\queen_of_spades.png",
+      "bytes": 73766
+    },
+    {
+      "suit": "spades",
+      "rank": "king",
+      "path": "assets\\card_references\\spades\\king_of_spades.png",
+      "bytes": 74531
+    }
+  ]
+}

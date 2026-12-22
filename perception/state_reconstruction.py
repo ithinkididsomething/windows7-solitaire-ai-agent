@@ -100,6 +100,7 @@ class StateReconstructor:
 
         # Foundations
         foundations: list[tuple[Card, ...]] = []
+        seen_ids: dict[int, float] = {}
         for i, fbox in enumerate(board.foundation_boxes):
             fres = self.recognizer.recognize_card(image_bgr, fbox, full_card_height=board.card_height)
             if fres.is_empty:
@@ -110,10 +111,17 @@ class StateReconstructor:
                     warnings.append(f"Foundation {i + 1} top card is UNKNOWN.")
                     foundations.append((fres.card,))
                 else:
-                    # Infer lower foundation cards of the same suit (1..rank)
-                    foundations.append(
-                        tuple(Card(suit=fres.card.suit, rank=r, face_up=True) for r in range(1, fres.card.rank + 1))
-                    )
+                    cid = fres.card.card_id
+                    if cid in seen_ids:
+                        warnings.append(f"Duplicate card {fres.card} detected in Foundation {i + 1}; marked UNKNOWN.")
+                        foundations.append((Card.unknown(face_up=True),))
+                    else:
+                        seen_ids[cid] = fres.confidence
+                        foundations.append(
+                            tuple(Card(suit=fres.card.suit, rank=r, face_up=True) for r in range(1, fres.card.rank + 1))
+                        )
+                        for r in range(1, fres.card.rank + 1):
+                            seen_ids[fres.card.suit * 13 + r - 1] = fres.confidence
 
         # Tableau columns
         tableau: list[tuple[Card, ...]] = []
@@ -124,9 +132,18 @@ class StateReconstructor:
                 if res.is_empty:
                     continue
                 confidences.append(res.confidence)
-                if res.card.face_up and res.card.is_unknown:
+                card = res.card
+                if card.face_up and not card.is_unknown:
+                    if card.card_id in seen_ids:
+                        warnings.append(
+                            f"52-card constraint violation: duplicate {card} at Tableau {ci + 1} card {ri + 1}; marked UNKNOWN."
+                        )
+                        card = Card.unknown(face_up=True)
+                    else:
+                        seen_ids[card.card_id] = res.confidence
+                elif card.face_up and card.is_unknown:
                     warnings.append(f"Tableau {ci + 1} card {ri + 1} is face-up UNKNOWN.")
-                col_cards.append(res.card)
+                col_cards.append(card)
             tableau.append(tuple(col_cards))
 
         detected_draw = board.draw_mode_hint or draw_mode
