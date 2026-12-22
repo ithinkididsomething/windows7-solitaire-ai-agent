@@ -56,3 +56,20 @@ def test_benchmark_suite_runs_and_reports_metrics():
     assert summary.avg_decision_ms > 0.0
     assert summary.p95_decision_ms >= summary.avg_decision_ms
     assert "Avg latency:" in summary.summary()
+
+
+def test_engine_never_prefers_stock_draw_over_productive_board_move():
+    from engine.card import CLUBS, HEARTS, SPADES, Card
+    # Stock has unknown cards; Waste has 8H playable onto 9S in T2.
+    gs = GameState(
+        stock=tuple(Card.unknown(False) for _ in range(10)),
+        waste=(Card(HEARTS, 8, True),),
+        tableau=(
+            (Card(CLUBS, 10, True),),
+            (Card(SPADES, 9, True),),
+            (), (), (), (), (),
+        ),
+    )
+    dec = AnytimeEngine(budget=LatencyBudget(search_ms=30.0, eval_ms=5.0)).decide_from_game_state(gs, top_k=5)
+    assert dec.selected_move is not None
+    assert dec.selected_move.kind == "waste_to_tableau"

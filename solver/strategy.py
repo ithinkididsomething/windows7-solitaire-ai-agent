@@ -174,16 +174,16 @@ def immediate_move_score(
 
     if k == MV_T2F:
         safe = cid >= 0 and is_safe_foundation_fast(cid, state.foundations)
-        base = 125.0 if safe else 88.0
+        base = 140.0 if safe else 98.0
         risk = 0.0 if safe else w.risk_unsafe_foundation
         if move.reveals_hidden:
-            return base + w.info_gain_reveal + 20.0, "Advances foundation and reveals hidden card", risk
+            return base + w.info_gain_reveal + 25.0, "Advances foundation and reveals hidden card", risk
         reason = "Safe foundation advancement" if safe else "Advances foundation (check tableau need)"
         return base - risk, reason, risk
 
     if k == MV_W2F:
         safe = cid >= 0 and is_safe_foundation_fast(cid, state.foundations)
-        base = 120.0 if safe else 82.0
+        base = 136.0 if safe else 94.0
         risk = 0.0 if safe else w.risk_unsafe_foundation
         reason = "Safe waste-to-foundation advance" if safe else "Advances waste card to foundation"
         return base - risk, reason, risk
@@ -192,30 +192,30 @@ def immediate_move_score(
         dst_empty = len(state.tableau[move.dst]) == 0
         if move.reveals_hidden:
             hidden_in_src = sum(1 for c in state.tableau[move.src] if not code_is_face_up(c))
-            return 112.0 + hidden_in_src * 6.0, "Reveals hidden card and improves mobility", 0.0
+            return 130.0 + hidden_in_src * 6.0, "Reveals hidden card and improves mobility", 0.0
         if dst_empty and cid >= 0 and CARD_RANK[cid] == 13:
             if move.card_idx > 0:
-                return 68.0, "Moves King sequence to open column to free cards underneath", 0.0
-            return -35.0, "Redundant King transfer between empty columns", 35.0
+                return 85.0, "Moves King sequence to open column to free cards underneath", 0.0
+            return -55.0, "Redundant King transfer between empty columns", 45.0
         if move.card_idx == 0:
-            return 45.0, "Creates an empty tableau column", 0.0
-        return 22.0, "Reorganizes tableau sequence", 5.0
+            return 72.0, "Creates an empty tableau column", 0.0
+        return 48.0, "Reorganizes tableau sequence", 0.0
 
     if k == MV_W2T:
         dst_empty = len(state.tableau[move.dst]) == 0
         if dst_empty and cid >= 0 and CARD_RANK[cid] == 13:
-            return 62.0, "Places King from waste into empty column", 0.0
-        return 52.0, "Moves waste card into tableau and unlocks card underneath", 0.0
+            return 100.0, "Places King from waste into empty column", 0.0
+        return 90.0, "Moves waste card into tableau and unlocks card underneath", 0.0
 
     if k == MV_DRAW:
-        return 18.0, "Draws from stock to expose new playable card", 2.0
+        return 5.0, "Draws from stock (no stronger playable board move)", 12.0
 
     if k == MV_RECYCLE:
-        risk = min(40.0, state.stock_passes * 8.0)
-        return 6.0 - risk, "Recycles waste back into stock", risk
+        risk = min(60.0, 20.0 + state.stock_passes * 8.0)
+        return -5.0, "Recycles waste back into stock", risk
 
     if k == MV_F2T:
-        return -18.0, "Pulls card back from foundation for tableau flexibility", 18.0
+        return -25.0, "Pulls card back from foundation for tableau flexibility", 20.0
 
     return 0.0, "Legal move", 0.0
 

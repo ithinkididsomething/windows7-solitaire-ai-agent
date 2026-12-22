@@ -242,8 +242,9 @@ class AnytimeEngine:
         scored_rows: list[tuple[float, FastMove, float, float, float, str]] = []
         for ci, (fm, imm, reason, risk, _child, _ceval) in enumerate(candidate_info):
             lk = lookahead_scores[ci]
-            # Blend immediate strategic move quality with deep lookahead value
-            combined = imm * 0.35 + lk * 0.08 - risk * 0.5
+            # Blend immediate strategic move quality with deep lookahead value;
+            # ensures productive board moves decisively beat speculative stock draws.
+            combined = imm * 0.60 + lk * 0.06 - risk * 0.50
             scored_rows.append((combined, fm, imm, lk, risk, reason))
 
         scored_rows.sort(key=lambda r: r[0], reverse=True)
