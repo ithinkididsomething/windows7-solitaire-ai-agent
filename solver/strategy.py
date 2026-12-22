@@ -1,0 +1,258 @@
+"""Expert strategic evaluation and ranked candidate system for Klondike Solitaire.
+
+Separates legality (engine/fast_state.py) from strategic quality (this module).
+All feature weights are configurable for offline tuning and benchmarking.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from engine.fast_state import (
+    CARD_COLOUR,
+    CARD_RANK,
+    CARD_SUIT,
+    MV_DRAW,
+    MV_F2T,
+    MV_RECYCLE,
+    MV_T2F,
+    MV_T2T,
+    MV_W2F,
+    MV_W2T,
+    FastMove,
+    FastState,
+    code_is_face_up,
+    code_is_known_up,
+    fast_move_to_move,
+    generate_fast_moves,
+)
+
+
+@dataclass
+class StrategyWeights:
+    """Configurable weights for composite strategic scoring."""
+
+    foundation_progress: float = 120.0
+    safe_foundation_bonus: float = 35.0
+    hidden_card_penalty: float = 95.0
+    hidden_depth_quad_penalty: float = 3.5
+    empty_column_value: float = 55.0
+    empty_with_king_bonus: float = 42.0
+    sequence_mobility: float = 6.5
+    accessible_needed_card: float = 22.0
+    accessible_ace_bonus: float = 45.0
+    waste_accessibility: float = 18.0
+    stock_pass_penalty: float = 16.0
+    blocked_king_penalty: float = 14.0
+    info_gain_reveal: float = 28.0
+    risk_unsafe_foundation: float = 18.0
+
+
+def is_safe_foundation_fast(card_id: int, foundations: tuple[int, int, int, int]) -> bool:
+    """Returns True when advancing `card_id` to its foundation cannot hurt tableau play."""
+    rank = CARD_RANK[card_id]
+    if rank <= 2:
+        return True
+    if CARD_COLOUR[card_id] == 0:
+        min_opp = min(foundations[2], foundations[3])
+    else:
+        min_opp = min(foundations[0], foundations[1])
+    return min_opp >= rank - 1
+
+
+def evaluate_fast_features(
+    state: FastState,
+    weights: StrategyWeights | None = None,
+) -> tuple[float, dict[str, float]]:
+    """Computes composite strategic score and individual measurable feature terms."""
+    w = weights or StrategyWeights()
+    if state.is_won:
+        return 100000.0, {"foundation_progress": 100000.0}
+
+    found = state.foundations
+    f_count = found[0] + found[1] + found[2] + found[3]
+    f_val = f_count * w.foundation_progress
+
+    hidden_total = 0
+    hidden_quad = 0.0
+    empty_cols = 0
+    accessible_kings = 0
+    blocked_kings = 0
+    run_len_total = 0
+    needed_bonus = 0.0
+
+    for col in state.tableau:
+        if not col:
+            empty_cols += 1
+            continue
+
+        top = col[-1]
+        if code_is_known_up(top):
+            ts = CARD_SUIT[top]
+            tr = CARD_RANK[top]
+            if tr == found[ts] + 1:
+                needed_bonus += w.accessible_needed_card
+                if tr == 1:
+                    needed_bonus += w.accessible_ace_bonus
+
+        clen = len(col)
+        h_in_col = 0
+        fu_start = clen
+        for idx in range(clen - 1, -1, -1):
+            c = col[idx]
+            if not code_is_face_up(c):
+                h_in_col += 1
+                break
+            fu_start = idx
+        # Count any remaining hidden cards deeper in column
+        for idx in range(fu_start - 1, -1, -1):
+            if not code_is_face_up(col[idx]):
+                h_in_col += 1
+
+        hidden_total += h_in_col
+        if h_in_col > 0:
+            hidden_quad += h_in_col * h_in_col * w.hidden_depth_quad_penalty
+
+        if fu_start < clen:
+            run_len_total += clen - fu_start
+            bcode = col[fu_start]
+            if code_is_known_up(bcode) and CARD_RANK[bcode] == 13:
+                if fu_start > 0:
+                    accessible_kings += 1
+                else:
+                    needed_bonus += 18.0
+        for idx in range(clen - 1):
+            c = col[idx]
+            if code_is_known_up(c) and CARD_RANK[c] == 13 and idx > 0:
+                blocked_kings += 1
+
+    hidden_val = -(hidden_total * w.hidden_card_penalty + hidden_quad)
+    empty_val = empty_cols * w.empty_column_value
+    if empty_cols > 0 and accessible_kings > 0:
+        empty_val += min(empty_cols, accessible_kings) * w.empty_with_king_bonus
+    mobility_val = run_len_total * w.sequence_mobility + needed_bonus
+
+    waste_val = 0.0
+    if state.waste:
+        wc = state.waste[-1]
+        if code_is_known_up(wc):
+            ws = CARD_SUIT[wc]
+            wr = CARD_RANK[wc]
+            if wr == found[ws] + 1:
+                waste_val += w.waste_accessibility
+            if wr == 13 and empty_cols > 0:
+                waste_val += 25.0
+
+    risk = blocked_kings * w.blocked_king_penalty + state.stock_passes * w.stock_pass_penalty
+
+    total = f_val + hidden_val + empty_val + mobility_val + waste_val - risk
+    features = {
+        "foundation_progress": round(f_val, 2),
+        "hidden_card_value": round(hidden_val, 2),
+        "empty_column_value": round(empty_val, 2),
+        "sequence_mobility": round(mobility_val, 2),
+        "waste_accessibility": round(waste_val, 2),
+        "strategic_risk": round(risk, 2),
+    }
+    return total, features
+
+
+def evaluate_fast_state(state: FastState, weights: StrategyWeights | None = None) -> float:
+    score, _ = evaluate_fast_features(state, weights)
+    return score
+
+
+def immediate_move_score(
+    state: FastState,
+    move: FastMove,
+    weights: StrategyWeights | None = None,
+) -> tuple[float, str, float]:
+    """Scores an immediate move and returns (score, reason, risk_penalty)."""
+    w = weights or StrategyWeights()
+    k = move.kind
+    cid = move.card_id
+
+    if k == MV_T2F:
+        safe = cid >= 0 and is_safe_foundation_fast(cid, state.foundations)
+        base = 125.0 if safe else 88.0
+        risk = 0.0 if safe else w.risk_unsafe_foundation
+        if move.reveals_hidden:
+            return base + w.info_gain_reveal + 20.0, "Advances foundation and reveals hidden card", risk
+        reason = "Safe foundation advancement" if safe else "Advances foundation (check tableau need)"
+        return base - risk, reason, risk
+
+    if k == MV_W2F:
+        safe = cid >= 0 and is_safe_foundation_fast(cid, state.foundations)
+        base = 120.0 if safe else 82.0
+        risk = 0.0 if safe else w.risk_unsafe_foundation
+        reason = "Safe waste-to-foundation advance" if safe else "Advances waste card to foundation"
+        return base - risk, reason, risk
+
+    if k == MV_T2T:
+        dst_empty = len(state.tableau[move.dst]) == 0
+        if move.reveals_hidden:
+            hidden_in_src = sum(1 for c in state.tableau[move.src] if not code_is_face_up(c))
+            return 112.0 + hidden_in_src * 6.0, "Reveals hidden card and improves mobility", 0.0
+        if dst_empty and cid >= 0 and CARD_RANK[cid] == 13:
+            if move.card_idx > 0:
+                return 68.0, "Moves King sequence to open column to free cards underneath", 0.0
+            return -35.0, "Redundant King transfer between empty columns", 35.0
+        if move.card_idx == 0:
+            return 45.0, "Creates an empty tableau column", 0.0
+        return 22.0, "Reorganizes tableau sequence", 5.0
+
+    if k == MV_W2T:
+        dst_empty = len(state.tableau[move.dst]) == 0
+        if dst_empty and cid >= 0 and CARD_RANK[cid] == 13:
+            return 62.0, "Places King from waste into empty column", 0.0
+        return 52.0, "Moves waste card into tableau and unlocks card underneath", 0.0
+
+    if k == MV_DRAW:
+        return 18.0, "Draws from stock to expose new playable card", 2.0
+
+    if k == MV_RECYCLE:
+        risk = min(40.0, state.stock_passes * 8.0)
+        return 6.0 - risk, "Recycles waste back into stock", risk
+
+    if k == MV_F2T:
+        return -18.0, "Pulls card back from foundation for tableau flexibility", 18.0
+
+    return 0.0, "Legal move", 0.0
+
+
+@dataclass
+class RankedCandidate:
+    """Single ranked move option matching the Decision Engine output specification."""
+
+    rank: int
+    move: FastMove
+    move_str: str
+    score: float
+    immediate_score: float
+    lookahead_score: float
+    risk_penalty: float
+    confidence: float
+    reason: str
+
+    def to_dict(self) -> dict:
+        return {
+            "rank": self.rank,
+            "move": self.move_str,
+            "score": round(self.score, 2),
+            "immediate_score": round(self.immediate_score, 2),
+            "lookahead_score": round(self.lookahead_score, 2),
+            "risk_penalty": round(self.risk_penalty, 2),
+            "confidence": round(self.confidence, 3),
+            "reason": self.reason,
+        }
+
+
+def compute_confidence(state: FastState, lookahead_depth: int, states_searched: int) -> float:
+    """Computes an honest reliability score based on information completeness and search depth."""
+    info_ratio = state.known_count / 52.0
+    depth_factor = min(1.0, lookahead_depth / 8.0)
+    search_factor = min(1.0, states_searched / 500.0)
+    # Cap confidence when hidden/unknown cards remain
+    cap = 0.99 if not state.has_unknown_cards else (0.55 + 0.40 * info_ratio)
+    raw = 0.35 + 0.30 * info_ratio + 0.20 * depth_factor + 0.15 * search_factor
+    return max(0.05, min(cap, raw))

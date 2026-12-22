@@ -1,0 +1,295 @@
+"""Relative board and card boundary detection for Windows 7 Solitaire.
+
+No hardcoded absolute screen coordinates: locates the green felt playing area
+and derives the 7-column Klondike grid proportionally to the detected board size.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+from config.settings import PerceptionConfig
+
+
+@dataclass(frozen=True, slots=True)
+class Box:
+    """Relative bounding box inside the captured image (x, y, w, h)."""
+
+    x: int
+    y: int
+    w: int
+    h: int
+
+    @property
+    def cx(self) -> int:
+        return self.x + self.w // 2
+
+    @property
+    def cy(self) -> int:
+        return self.y + self.h // 2
+
+    @property
+    def x2(self) -> int:
+        return self.x + self.w
+
+    @property
+    def y2(self) -> int:
+        return self.y + self.h
+
+
+@dataclass
+class DetectedBoard:
+    """Geometric layout of all Solitaire regions in image-local coordinates."""
+
+    board_box: Box
+    card_width: int
+    card_height: int
+    stock_box: Box
+    waste_box: Box
+    foundation_boxes: list[Box]
+    tableau_columns: list[Box]
+    tableau_cards: list[list[Box]] = field(default_factory=list)
+    status_bar_box: Box | None = None
+    draw_mode_hint: int | None = None
+
+    def to_screen_point(self, box: Box, origin_x: int, origin_y: int) -> tuple[int, int]:
+        return origin_x + box.cx, origin_y + box.cy
+
+
+def detect_green_felt(image_bgr: np.ndarray, config: PerceptionConfig | None = None) -> Box:
+    """Locates the green felt playing surface in the captured Solitaire client image."""
+    cfg = config or PerceptionConfig()
+    h, w = image_bgr.shape[:2]
+    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    lower = np.array([cfg.green_felt_hue_range[0], cfg.green_felt_sat_min, cfg.green_felt_val_min])
+    upper = np.array([cfg.green_felt_hue_range[1], 255, 255])
+    mask = cv2.inRange(hsv, lower, upper)
+
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        # Fallback: assume the whole client area is the board.
+        return Box(0, 0, w, max(1, h - 24))
+
+    largest = max(contours, key=cv2.contourArea)
+    x, y, bw, bh = cv2.boundingRect(largest)
+    if bw * bh < 0.25 * w * h:
+        # If felt detection caught a tiny patch, use the full client region.
+        return Box(0, 0, w, max(1, h - 24))
+    return Box(x, y, bw, bh)
+
+
+def _find_card_bands(
+    image_bgr: np.ndarray,
+    col_box: Box,
+    card_height: int,
+    felt_hsv_mask: np.ndarray,
+) -> list[Box]:
+    """Segments vertically stacked cards within a single Windows 7 Solitaire tableau column.
+
+    Uses the exact physical geometry of Windows 7 Solitaire stacks:
+    1. Locate the first white face-up card top edge (`first_fu_y`).
+    2. Infer face-down cards above it at uniform back-offset spacing (~0.068 * card_h).
+    3. Infer face-up cards below it from `first_fu_y` to `bottom_y - card_h` at uniform
+       face-up offset spacing (~0.221 * card_h).
+    """
+    h, w = image_bgr.shape[:2]
+    x1 = max(0, col_box.x)
+    x2 = min(w, col_box.x2)
+    y1 = max(0, col_box.y)
+    y2 = min(h, col_box.y2)
+    if x2 <= x1 or y2 <= y1:
+        return []
+
+    col_non_felt = 255 - felt_hsv_mask[y1:y2, x1:x2]
+    row_fill = np.mean(col_non_felt > 0, axis=1)
+    active_rows = np.where(row_fill > 0.38)[0]
+    if active_rows.size < max(10, int(card_height * 0.25)):
+        return []
+
+    top_y = y1 + int(active_rows[0])
+    bottom_y = y1 + int(active_rows[-1])
+    total_h = bottom_y - top_y
+
+    # Single card column
+    if total_h <= int(card_height * 1.04):
+        return [Box(col_box.x, top_y, col_box.w, max(14, total_h))]
+
+    # Find the first bright-white horizontal card header (face-up card top).
+    pad_in = max(4, int((x2 - x1) * 0.12))
+    strip = image_bgr[top_y:bottom_y, x1 + pad_in : x2 - pad_in]
+    if strip.size == 0:
+        return [Box(col_box.x, top_y, col_box.w, max(14, total_h))]
+
+    white_frac = np.mean(np.min(strip, axis=2) > 210, axis=1)
+    # Require a sustained bright white band (at least 10 consecutive rows)
+    first_fu_off = -1
+    consec = 0
+    for r, wf in enumerate(white_frac):
+        if wf > 0.65:
+            consec += 1
+            if consec >= 10:
+                first_fu_off = max(0, r - 9)
+                break
+        else:
+            consec = 0
+
+    fd_step = max(10.0, card_height * 0.068)
+    fu_step = max(30.0, card_height * 0.221)
+
+    card_tops: list[int] = []
+    if first_fu_off < 0:
+        # All face-down stack
+        n_fd = max(1, int(round((total_h - card_height) / fd_step)) + 1)
+        for k in range(n_fd):
+            card_tops.append(top_y + int(round(k * fd_step)))
+    else:
+        # Face-down cards above the first face-up card
+        n_fd = int(round(first_fu_off / fd_step))
+        for k in range(n_fd):
+            card_tops.append(top_y + int(round(k * fd_step)))
+        first_fu_y = top_y + first_fu_off
+        card_tops.append(first_fu_y)
+
+        # Face-up cards below first_fu_y
+        fu_span = max(0, (bottom_y - card_height) - first_fu_y)
+        n_extra_fu = int(round(fu_span / fu_step)) if fu_span > int(fu_step * 0.45) else 0
+        for k in range(1, n_extra_fu + 1):
+            card_tops.append(first_fu_y + int(round(k * fu_step)))
+
+    boxes: list[Box] = []
+    for i, cy_top in enumerate(card_tops):
+        if i + 1 < len(card_tops):
+            ch = min(card_height, card_tops[i + 1] - cy_top + 4)
+        else:
+            ch = min(card_height, bottom_y - cy_top)
+        boxes.append(Box(col_box.x, cy_top, col_box.w, max(14, ch)))
+    return boxes
+
+
+def _detect_columns_from_mask(
+    non_felt: np.ndarray,
+    board: Box,
+) -> tuple[list[tuple[int, int]], int, int] | None:
+    """Finds actual card column x-ranges from vertical non-felt projection.
+
+    Returns (col_spans, top_y, card_height) if exactly 7 columns are cleanly detected.
+    """
+    h, w = non_felt.shape[:2]
+    # Ignore the very bottom status bar area if present
+    search_h = min(h, board.y2)
+    tab_region = non_felt[int(board.y + board.h * 0.25) : search_h, board.x : board.x2]
+    if tab_region.size == 0:
+        return None
+
+    col_fill = np.mean(tab_region > 0, axis=0)
+    active = col_fill > 0.08
+    spans: list[tuple[int, int]] = []
+    in_span = False
+    start = 0
+    for i, val in enumerate(active):
+        if val and not in_span:
+            in_span = True
+            start = i
+        elif not val and in_span:
+            in_span = False
+            if i - start >= max(25, int(board.w * 0.05)):
+                spans.append((board.x + start, board.x + i))
+    if in_span and len(active) - start >= max(25, int(board.w * 0.05)):
+        spans.append((board.x + start, board.x + len(active)))
+
+    if len(spans) != 7:
+        return None
+
+    widths = [x2 - x1 for x1, x2 in spans]
+    card_w = int(np.median(widths))
+    card_h = int(card_w * 1.42)
+
+    # Detect top row Y from the upper 25% of the board
+    upper_strip = non_felt[board.y : int(board.y + board.h * 0.28), board.x : board.x2]
+    row_fill = np.mean(upper_strip > 0, axis=1)
+    active_rows = np.where(row_fill > 0.12)[0]
+    if active_rows.size > 20:
+        top_y = board.y + int(active_rows[0])
+        bottom_top_y = board.y + int(active_rows[-1])
+        measured_h = bottom_top_y - top_y
+        if int(card_w * 1.15) <= measured_h <= int(card_w * 1.75):
+            card_h = measured_h
+    else:
+        top_y = board.y + int(board.h * 0.045)
+
+    return spans, top_y, card_h
+
+
+def detect_board(image_bgr: np.ndarray, config: PerceptionConfig | None = None) -> DetectedBoard:
+    """Detects the full Klondike board layout from a Solitaire client screenshot."""
+    cfg = config or PerceptionConfig()
+    board = detect_green_felt(image_bgr, cfg)
+
+    # Build felt mask first so we can detect exact column bounds when available.
+    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    lower = np.array([cfg.green_felt_hue_range[0], cfg.green_felt_sat_min, cfg.green_felt_val_min])
+    upper = np.array([cfg.green_felt_hue_range[1], 255, 255])
+    felt_mask = cv2.inRange(hsv, lower, upper)
+    non_felt = 255 - felt_mask
+
+    detected = _detect_columns_from_mask(non_felt, board)
+    if detected is not None:
+        spans, top_y, card_h = detected
+        col_xs = [s[0] for s in spans]
+        card_w = int(np.median([s[1] - s[0] for s in spans]))
+        # Detect tableau start Y cleanly from lower region
+        tab_strip = non_felt[min(image_bgr.shape[0] - 1, top_y + card_h + 6) : board.y2, board.x : board.x2]
+        t_rows = np.where(np.mean(tab_strip > 0, axis=1) > 0.12)[0]
+        if t_rows.size > 10:
+            tab_y = top_y + card_h + 6 + int(t_rows[0])
+        else:
+            tab_y = top_y + card_h + int(board.h * 0.055)
+    else:
+        # Fallback: proportional 7-column Windows 7 Solitaire layout
+        pad_x = int(board.w * 0.032)
+        usable_w = board.w - 2 * pad_x
+        gap_x = int(usable_w * 0.022)
+        card_w = int((usable_w - 6 * gap_x) / 7)
+        card_h = int(card_w * 1.42)
+        top_y = board.y + int(board.h * 0.045)
+        tab_y = top_y + card_h + int(board.h * 0.055)
+        col_xs = [board.x + pad_x + i * (card_w + gap_x) for i in range(7)]
+
+    tab_h = max(card_h, board.y2 - tab_y - int(board.h * 0.02))
+
+    stock_box = Box(col_xs[0], top_y, card_w, card_h)
+    waste_box = Box(col_xs[1], top_y, card_w, card_h)
+    foundation_boxes = [Box(col_xs[3 + i], top_y, card_w, card_h) for i in range(4)]
+    tableau_columns = [Box(col_xs[i], tab_y, card_w, tab_h) for i in range(7)]
+
+    tableau_cards = [
+        _find_card_bands(image_bgr, col_box, card_h, felt_mask)
+        for col_box in tableau_columns
+    ]
+
+    status_bar_box = Box(board.x, board.y2, board.w, max(0, image_bgr.shape[0] - board.y2))
+
+    # Detect draw-three fan in waste area if waste region is wider than a single card
+    waste_check_x2 = min(image_bgr.shape[1], col_xs[2] - 4)
+    waste_strip = felt_mask[top_y : top_y + card_h, col_xs[1] : waste_check_x2]
+    non_felt_ratio = float(np.mean(waste_strip == 0)) if waste_strip.size > 0 else 0.0
+    draw_hint = 3 if non_felt_ratio > 0.72 and waste_strip.shape[1] > int(card_w * 1.15) else None
+
+    return DetectedBoard(
+        board_box=board,
+        card_width=card_w,
+        card_height=card_h,
+        stock_box=stock_box,
+        waste_box=waste_box,
+        foundation_boxes=foundation_boxes,
+        tableau_columns=tableau_columns,
+        tableau_cards=tableau_cards,
+        status_bar_box=status_bar_box,
+        draw_mode_hint=draw_hint,
+    )

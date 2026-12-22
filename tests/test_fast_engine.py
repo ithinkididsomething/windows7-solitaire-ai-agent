@@ -1,0 +1,58 @@
+"""Unit tests for the compact FastState, strategy ranking, and <100ms AnytimeEngine."""
+
+from engine.fast_state import (
+    ALL_CARDS_MASK,
+    apply_fast_move,
+    from_game_state,
+    generate_fast_moves,
+)
+from engine.game_state import GameState
+from solver.anytime_engine import AnytimeEngine, LatencyBudget
+from solver.benchmark import run_benchmark
+
+
+def test_fast_state_bitmask_and_zobrist_invariants():
+    gs = GameState.deal_random(seed=42, draw_mode=1, hide_unseen=False)
+    fs = from_game_state(gs)
+    assert fs.known_mask == ALL_CARDS_MASK
+    assert fs.known_count == 52
+    assert fs.unknown_count == 0
+
+    moves = generate_fast_moves(fs)
+    assert len(moves) >= 1
+    nxt = apply_fast_move(fs, moves[0])
+    assert nxt.zhash != fs.zhash
+    assert nxt.known_count == 52
+
+
+def test_anytime_engine_hits_100ms_budget_and_ranks_top5():
+    gs = GameState.deal_random(seed=17, draw_mode=1, hide_unseen=False)
+    engine = AnytimeEngine(budget=LatencyBudget(search_ms=45.0, eval_ms=10.0))
+    res = engine.decide_from_game_state(gs, top_k=5)
+
+    assert res.selected_move is not None
+    assert len(res.ranked_moves) >= 1
+    assert len(res.ranked_moves) <= 5
+    # Verify structured JSON output schema
+    data = res.to_dict()
+    for key in (
+        "state_id",
+        "legal_moves",
+        "candidates_evaluated",
+        "search_states",
+        "search_depth",
+        "decision_time_ms",
+        "ranked_moves",
+        "selected_move",
+    ):
+        assert key in data
+    # Should stay comfortably under the 100ms target (allowing small Windows timer jitter)
+    assert res.decision_time_ms < 120.0
+
+
+def test_benchmark_suite_runs_and_reports_metrics():
+    summary = run_benchmark(num_deals=3, max_moves_per_deal=60, search_budget_ms=10.0)
+    assert summary.deals_played == 3
+    assert summary.avg_decision_ms > 0.0
+    assert summary.p95_decision_ms >= summary.avg_decision_ms
+    assert "Avg latency:" in summary.summary()
