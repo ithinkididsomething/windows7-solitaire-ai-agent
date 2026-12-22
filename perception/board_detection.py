@@ -116,18 +116,13 @@ def _find_card_bands(
     bottom_y = y1 + int(active_rows[-1])
     total_h = bottom_y - top_y
 
-    # Single card column
-    if total_h <= int(card_height * 1.04):
-        return [Box(col_box.x, top_y, col_box.w, max(14, total_h))]
-
-    # Find the first bright-white horizontal card header (face-up card top).
+    # Single card column check — only return early when there's NO blue card back above a white top.
     pad_in = max(4, int((x2 - x1) * 0.12))
     strip = image_bgr[top_y:bottom_y, x1 + pad_in : x2 - pad_in]
     if strip.size == 0:
         return [Box(col_box.x, top_y, col_box.w, max(14, total_h))]
 
     white_frac = np.mean(np.min(strip, axis=2) > 210, axis=1)
-    # Require a sustained bright white band (at least 10 consecutive rows)
     first_fu_off = -1
     consec = 0
     for r, wf in enumerate(white_frac):
@@ -141,6 +136,9 @@ def _find_card_bands(
 
     fd_step = max(10.0, card_height * 0.068)
     fu_step = max(30.0, card_height * 0.221)
+
+    if total_h <= int(card_height * 1.02) and first_fu_off < int(fd_step * 0.7):
+        return [Box(col_box.x, top_y, col_box.w, max(14, total_h))]
 
     card_tops: list[int] = []
     if first_fu_off < 0:
@@ -208,9 +206,9 @@ def _detect_columns_from_mask(
 
     widths = [x2 - x1 for x1, x2 in spans]
     card_w = int(np.median(widths))
-    card_h = int(card_w * 1.42)
+    card_h = int(round(card_w * 1.36))
 
-    # Detect top row Y from the upper 25% of the board
+    # Detect top row Y from the upper 28% of the board
     upper_strip = non_felt[board.y : int(board.y + board.h * 0.28), board.x : board.x2]
     row_fill = np.mean(upper_strip > 0, axis=1)
     active_rows = np.where(row_fill > 0.12)[0]
@@ -218,7 +216,7 @@ def _detect_columns_from_mask(
         top_y = board.y + int(active_rows[0])
         bottom_top_y = board.y + int(active_rows[-1])
         measured_h = bottom_top_y - top_y
-        if int(card_w * 1.15) <= measured_h <= int(card_w * 1.75):
+        if int(card_w * 1.15) <= measured_h <= int(card_w * 1.65):
             card_h = measured_h
     else:
         top_y = board.y + int(board.h * 0.045)
@@ -275,11 +273,23 @@ def detect_board(image_bgr: np.ndarray, config: PerceptionConfig | None = None) 
 
     status_bar_box = Box(board.x, board.y2, board.w, max(0, image_bgr.shape[0] - board.y2))
 
-    # Detect draw-three fan in waste area if waste region is wider than a single card
-    waste_check_x2 = min(image_bgr.shape[1], col_xs[2] - 4)
-    waste_strip = felt_mask[top_y : top_y + card_h, col_xs[1] : waste_check_x2]
-    non_felt_ratio = float(np.mean(waste_strip == 0)) if waste_strip.size > 0 else 0.0
-    draw_hint = 3 if non_felt_ratio > 0.72 and waste_strip.shape[1] > int(card_w * 1.15) else None
+    # Detect draw-three fan in waste area using bright white card pixels and align
+    # `waste_box` tightly to the RIGHTMOST exposed (playable) card.
+    waste_check_x2 = min(image_bgr.shape[1], col_xs[3] - 10)
+    w_strip_bgr = image_bgr[top_y + 10 : top_y + max(12, card_h - 10), col_xs[1] : waste_check_x2]
+    white_col = (
+        np.mean(np.min(w_strip_bgr, axis=2) > 200, axis=0)
+        if w_strip_bgr.size > 0
+        else np.array([])
+    )
+    active_cols = np.where(white_col > 0.45)[0]
+    draw_hint = None
+    if active_cols.size > 0:
+        waste_right_x = col_xs[1] + int(active_cols[-1])
+        waste_span_w = waste_right_x - col_xs[1]
+        if waste_span_w > int(card_w * 1.15):
+            draw_hint = 3
+            waste_box = Box(max(col_xs[1], waste_right_x - card_w), top_y, card_w, card_h)
 
     return DetectedBoard(
         board_box=board,
