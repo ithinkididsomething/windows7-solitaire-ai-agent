@@ -89,9 +89,9 @@ class StateReconstructor:
                 prev_len = 24
             stock_cards = tuple(Card.unknown(face_up=False) for _ in range(max(1, prev_len)))
 
-        # Waste
+        # Waste: allow selective OCR even in fast_mode because only 1 card changes here on draws.
         waste_res = self.recognizer.recognize_card(
-            image_bgr, board.waste_box, full_card_height=board.card_height, run_ocr_if_uncertain=use_ocr
+            image_bgr, board.waste_box, full_card_height=board.card_height, run_ocr_if_uncertain=True
         )
         waste_cards: tuple[Card, ...]
         if waste_res.is_empty:
