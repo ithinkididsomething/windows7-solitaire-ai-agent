@@ -73,3 +73,23 @@ def test_engine_never_prefers_stock_draw_over_productive_board_move():
     dec = AnytimeEngine(budget=LatencyBudget(search_ms=30.0, eval_ms=5.0)).decide_from_game_state(gs, top_k=5)
     assert dec.selected_move is not None
     assert dec.selected_move.kind == "waste_to_tableau"
+
+
+def test_engine_prefers_waiting_setup_move_that_unlocks_waste():
+    from engine.card import CLUBS, DIAMONDS, HEARTS, SPADES, Card
+    # Moving 5C from T1 (sitting on 7H) onto 6D in T2 unlocks T1's 7H for Waste's 6S!
+    gs = GameState(
+        stock=tuple(Card.unknown(False) for _ in range(10)),
+        waste=(Card(SPADES, 6, True),),
+        tableau=(
+            (Card(HEARTS, 7, True), Card(CLUBS, 5, True)),
+            (Card(DIAMONDS, 6, True),),
+            (Card(SPADES, 9, True), Card(HEARTS, 8, True)),
+            (), (), (), (),
+        ),
+    )
+    dec = AnytimeEngine(budget=LatencyBudget(search_ms=25.0, eval_ms=5.0)).decide_from_game_state(gs, top_k=5)
+    assert dec.selected_move is not None
+    assert dec.selected_move.kind == "tableau_to_tableau"
+    assert dec.selected_move.source_index == 0
+    assert dec.selected_move.dest_index == 1

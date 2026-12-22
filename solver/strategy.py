@@ -189,9 +189,11 @@ def immediate_move_score(
         return base - risk, reason, risk
 
     if k == MV_T2T:
-        dst_empty = len(state.tableau[move.dst]) == 0
+        src = state.tableau[move.src]
+        dst = state.tableau[move.dst]
+        dst_empty = len(dst) == 0
         if move.reveals_hidden:
-            hidden_in_src = sum(1 for c in state.tableau[move.src] if not code_is_face_up(c))
+            hidden_in_src = sum(1 for c in src if not code_is_face_up(c))
             return 130.0 + hidden_in_src * 6.0, "Reveals hidden card and improves mobility", 0.0
         if dst_empty and cid >= 0 and CARD_RANK[cid] == 13:
             if move.card_idx > 0:
@@ -199,7 +201,39 @@ def immediate_move_score(
             return -55.0, "Redundant King transfer between empty columns", 45.0
         if move.card_idx == 0:
             return 72.0, "Creates an empty tableau column", 0.0
-        return 48.0, "Reorganizes tableau sequence", 0.0
+
+        # Evaluate "waiting / setup" value: does moving this card/run unlock Waste,
+        # unblock a foundation card, or build a longer alternating row?
+        bonus = 0.0
+        reasons: list[str] = []
+        exposed = src[move.card_idx - 1] if move.card_idx > 0 else -1
+        if exposed >= 0 and code_is_known_up(exposed):
+            ex_suit = CARD_SUIT[exposed]
+            ex_rank = CARD_RANK[exposed]
+            ex_col = CARD_COLOUR[exposed]
+            # Unblocks a foundation advance on the next move
+            if ex_rank == state.foundations[ex_suit] + 1:
+                bonus += 65.0
+                reasons.append("unblocks foundation card")
+            # Directly creates a landing spot for the currently exposed Waste card
+            if state.waste:
+                wc = state.waste[-1]
+                if code_is_known_up(wc) and CARD_RANK[wc] + 1 == ex_rank and CARD_COLOUR[wc] != ex_col:
+                    bonus += 58.0
+                    reasons.append("opens landing spot to pull waste card")
+        # Reward building longer alternating rows
+        new_row_len = len(dst) + move.num_cards
+        if new_row_len >= 3:
+            bonus += min(24.0, new_row_len * 4.0)
+            if not reasons:
+                reasons.append("builds longer alternating row")
+
+        reason = (
+            "Setup move: " + ", ".join(reasons)
+            if reasons
+            else "Reorganizes tableau sequence"
+        )
+        return 48.0 + bonus, reason, 0.0
 
     if k == MV_W2T:
         dst_empty = len(state.tableau[move.dst]) == 0
