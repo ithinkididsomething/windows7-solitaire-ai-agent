@@ -155,3 +155,26 @@ def test_grouped_logger_prevents_flooding():
     gl = GroupedLogger(max_emit_per_key=2)
     emits = [gl.should_emit("dup")[0] for _ in range(8)]
     assert emits.count(True) == 2
+
+
+def test_loop_breaker_skips_same_card_bounce_and_draw_loop():
+    from types import SimpleNamespace
+    ctrl = LoopController()
+    c7 = Card(HEARTS, 7, True).card_id
+    c9 = Card(SPADES, 9, True).card_id
+    # Bounce card 7 twice between T1 and T2/T3
+    ctrl.record_move(FastMove(MV_T2T, 0, 1, 0, 1, c7, False))
+    ctrl.record_move(FastMove(MV_T2T, 1, 2, 0, 1, c7, False))
+
+    cand_bounce = SimpleNamespace(rank=1, move=FastMove(MV_T2T, 2, 3, 0, 1, c7, False), move_str="bounce 7")
+    cand_fresh = SimpleNamespace(rank=2, move=FastMove(MV_T2T, 4, 5, 0, 1, c9, False), move_str="move 9")
+    picked = ctrl.select_loop_breaking_move([cand_bounce, cand_fresh])
+    assert picked is cand_fresh
+
+    # Repeated draw loop detection
+    ctrl2 = LoopController()
+    for _ in range(3):
+        ctrl2.record_move(FastMove(MV_DRAW, 0, 0, -1, 3, -1, False))
+    sim, reason = ctrl2.is_similar_to_recent(FastMove(MV_DRAW, 0, 0, -1, 3, -1, False))
+    assert sim is True
+    assert "draw" in reason.lower()

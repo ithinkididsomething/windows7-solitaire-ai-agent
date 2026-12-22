@@ -31,6 +31,7 @@ from perception.screen_capture import (
 from perception.state_reconstruction import ReconstructionResult, StateReconstructor
 from solver.analytics import GameAnalytics, StateInsight
 from solver.anytime_engine import AnytimeEngine, DecisionResult, LatencyBudget
+from solver.loop_control import LoopController
 from solver.memory import SessionMemory
 
 # Dark emerald / slate palette
@@ -90,6 +91,7 @@ class SolitaireAgentGUI:
         self.executor = ActionExecutor(config=self.config.execution)
         self.analytics = GameAnalytics()
         self.memory = SessionMemory()
+        self.loop_ctrl = LoopController()
 
         self._stop_event = threading.Event()
         self._worker: threading.Thread | None = None
@@ -593,6 +595,7 @@ class SolitaireAgentGUI:
         def work() -> None:
             try:
                 self.memory.reset()
+                self.loop_ctrl.reset()
                 visited_zhashes: set[int] = set()
                 self._log("=== Autoplay started (fast template mode + anti-ping-pong + loop guard) ===")
                 win0 = find_solitaire_window(self.config.perception)
@@ -659,25 +662,30 @@ class SolitaireAgentGUI:
 
                     if insight.newly_revealed:
                         self._log(f"  NEWLY REVEALED: {', '.join(insight.newly_revealed)}")
-                    # Walk down ranked candidates from optimal (#1) -> lower -> lower if looping
+                    # Loop-breaker: if top choice repeats or resembles recent moves,
+                    # step down optimal -> lower -> lower to force a genuinely different move.
                     chosen_cand = decision.ranked_moves[0] if decision.ranked_moves else None
                     if chosen_cand is None:
                         self._log("No viable moves found. Stopping.")
                         self._set_status("No path found", "#7f1d1d", "#fecaca")
                         break
-                    # Skip draw/recycle only if a non-draw lower-ranked legal move exists and isn't a loop
-                    if chosen_cand.move.kind in (5, 6) and len(decision.ranked_moves) > 1:
-                        alt = next(
-                            (c for c in decision.ranked_moves[1:] if c.move.kind not in (5, 6) and c.risk_penalty < 400.0),
-                            None,
-                        )
+
+                    similar, sim_reason = self.loop_ctrl.is_similar_to_recent(chosen_cand.move)
+                    if similar:
+                        alt = self.loop_ctrl.select_loop_breaking_move(decision.ranked_moves)
                         if alt is not None:
-                            self._log(f"  Stepping down from draw to #{alt.rank}: {alt.move_str}")
+                            self._log(f"  LOOP BREAKER ({sim_reason}) -> forcing #{alt.rank}: {alt.move_str}")
                             chosen_cand = alt
+                        elif chosen_cand.move.kind in (5, 6):
+                            self._log(f"  DRAW LOOP — no non-looping move left ({sim_reason}). Closing.")
+                            self._set_status("Draw loop — closing", "#7f1d1d", "#fecaca")
+                            self.root.after(250, self.root.destroy)
+                            break
 
                     from engine.fast_state import fast_move_to_move, from_game_state
                     move = fast_move_to_move(from_game_state(recon.state), chosen_cand.move)
                     conf = chosen_cand.confidence
+                    self.loop_ctrl.record_move(chosen_cand.move)
                     expected = apply_move(recon.state, move)
                     outcome = self.executor.execute(recon.state, move, recon)
                     if not outcome.issued:

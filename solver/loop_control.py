@@ -213,6 +213,67 @@ class LoopController:
     def record_move(self, move: FastMove) -> None:
         self.recent_moves.append(move)
 
+    def is_similar_to_recent(self, move: FastMove, window: int = 6) -> tuple[bool, str]:
+        """Checks if `move` repeats or resembles recent moves (same card bounce, pile ping-pong, or draw loop)."""
+        recent = list(self.recent_moves)[-window:]
+        if not recent:
+            return False, ""
+
+        last = recent[-1]
+        # 1. Exact duplicate of the immediately preceding move
+        if (
+            move.kind == last.kind
+            and move.src == last.src
+            and move.dst == last.dst
+            and move.card_id == last.card_id
+            and move.kind not in (5, 6)
+        ):
+            return True, "Exact repeat of last move"
+
+        # 2. Immediate reversal of the preceding move
+        if is_immediate_reversal(last, move):
+            return True, "Immediate reversal of last move"
+
+        # 3. Same card bouncing between 2 or more piles repeatedly
+        if move.card_id >= 0:
+            card_moves = [m for m in recent if m.card_id == move.card_id and m.kind not in (5, 6)]
+            if len(card_moves) >= 2:
+                return True, f"Same card (id={move.card_id}) moved repeatedly between piles"
+
+        # 4. Same pile-pair bouncing back and forth
+        if move.kind in (MV_T2T, MV_F2T, MV_T2F):
+            pair = {move.src, move.dst}
+            pair_hits = sum(
+                1 for m in recent[-4:]
+                if m.kind in (MV_T2T, MV_F2T, MV_T2F) and {m.src, m.dst} == pair
+            )
+            if pair_hits >= 2:
+                return True, "Repeated back-and-forth between the same two piles"
+
+        # 5. Repeatedly drawing/recycling stock cards on a loop
+        if move.kind in (5, 6):
+            tail_draws = sum(1 for m in recent[-3:] if m.kind in (5, 6))
+            if tail_draws >= 3:
+                return True, "Repeated stock drawing loop"
+
+        return False, ""
+
+    def select_loop_breaking_move(
+        self,
+        ranked_moves: list,
+        window: int = 6,
+    ):
+        """Returns the highest-ranked candidate that does NOT repeat/resemble recent moves.
+
+        Walks optimal (#1) -> lower -> lower -> lowest. Returns None only if every
+        available move is similar to the recent loop.
+        """
+        for cand in ranked_moves:
+            similar, _ = self.is_similar_to_recent(cand.move, window=window)
+            if not similar:
+                return cand
+        return None
+
     def has_stalled(self) -> bool:
         return self.no_progress_moves >= self.max_no_progress_moves
 
