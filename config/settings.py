@@ -42,11 +42,11 @@ class SolverConfig:
 @dataclass
 class ExecutionConfig:
     default_mode: ExecutionMode = "analyse"
-    animation_wait_seconds: float = 0.35
-    stock_click_wait_seconds: float = 0.28
-    drag_duration_seconds: float = 0.18
-    drag_steps: int = 12
-    click_hold_seconds: float = 0.04
+    animation_wait_seconds: float = 0.14
+    stock_click_wait_seconds: float = 0.12
+    drag_duration_seconds: float = 0.07
+    drag_steps: int = 6
+    click_hold_seconds: float = 0.02
     max_retries_per_move: int = 2
     max_consecutive_replans: int = 8
     max_total_moves: int = 400

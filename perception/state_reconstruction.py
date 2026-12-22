@@ -62,10 +62,12 @@ class StateReconstructor:
         origin_y: int = 0,
         draw_mode: int = 1,
         previous_state: GameState | None = None,
+        fast_mode: bool = False,
     ) -> ReconstructionResult:
         board = detect_board(image_bgr, self.config)
         warnings: list[str] = []
         confidences: list[float] = []
+        use_ocr = not fast_mode
 
         if not self.recognizer.has_templates:
             warnings.append(
@@ -88,7 +90,9 @@ class StateReconstructor:
             stock_cards = tuple(Card.unknown(face_up=False) for _ in range(max(1, prev_len)))
 
         # Waste
-        waste_res = self.recognizer.recognize_card(image_bgr, board.waste_box, full_card_height=board.card_height)
+        waste_res = self.recognizer.recognize_card(
+            image_bgr, board.waste_box, full_card_height=board.card_height, run_ocr_if_uncertain=use_ocr
+        )
         waste_cards: tuple[Card, ...]
         if waste_res.is_empty:
             waste_cards = ()
@@ -102,7 +106,9 @@ class StateReconstructor:
         foundations: list[tuple[Card, ...]] = []
         seen_ids: dict[int, float] = {}
         for i, fbox in enumerate(board.foundation_boxes):
-            fres = self.recognizer.recognize_card(image_bgr, fbox, full_card_height=board.card_height)
+            fres = self.recognizer.recognize_card(
+                image_bgr, fbox, full_card_height=board.card_height, run_ocr_if_uncertain=use_ocr
+            )
             if fres.is_empty:
                 foundations.append(())
             else:
@@ -128,7 +134,9 @@ class StateReconstructor:
         for ci, cboxes in enumerate(board.tableau_cards):
             col_cards: list[Card] = []
             for ri, cbox in enumerate(cboxes):
-                res = self.recognizer.recognize_card(image_bgr, cbox, full_card_height=board.card_height)
+                res = self.recognizer.recognize_card(
+                    image_bgr, cbox, full_card_height=board.card_height, run_ocr_if_uncertain=use_ocr
+                )
                 if res.is_empty:
                     continue
                 confidences.append(res.confidence)

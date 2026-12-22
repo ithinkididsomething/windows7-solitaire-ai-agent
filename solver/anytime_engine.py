@@ -99,17 +99,28 @@ class AnytimeEngine:
         self.max_stock_recycles = max_stock_recycles
         self.decision_log_path = decision_log_path
 
-    def decide_from_game_state(self, state: GameState, top_k: int = 5) -> DecisionResult:
+    def decide_from_game_state(
+        self,
+        state: GameState,
+        top_k: int = 5,
+        avoid_hashes: set[int] | None = None,
+    ) -> DecisionResult:
         t0 = time.perf_counter()
         fstate = from_game_state(state)
         update_ms = (time.perf_counter() - t0) * 1000.0
-        return self.decide(fstate, top_k=top_k, pre_elapsed_update_ms=update_ms)
+        return self.decide(
+            fstate,
+            top_k=top_k,
+            pre_elapsed_update_ms=update_ms,
+            avoid_hashes=avoid_hashes,
+        )
 
     def decide(
         self,
         state: FastState,
         top_k: int = 5,
         pre_elapsed_update_ms: float = 0.0,
+        avoid_hashes: set[int] | None = None,
     ) -> DecisionResult:
         total_start = time.perf_counter()
         # Allocate actual search deadline inside the 100ms total budget.
@@ -147,10 +158,16 @@ class AnytimeEngine:
         # Stage 2: Immediate scoring & initial ranking (anytime baseline ready immediately!)
         ev_start = time.perf_counter()
         candidate_info: list[tuple[FastMove, float, str, float, FastState, float]] = []
+        avoid = avoid_hashes or set()
         for fm in legal:
             imm_score, reason, risk = immediate_move_score(state, fm, self.weights)
             child = apply_fast_move(state, fm)
             child_eval = evaluate_fast_state(child, self.weights)
+            # Heavily penalize returning to an already-visited state (prevents T1<->T6 ping-pong loops).
+            if child.zhash in avoid and not child.is_won:
+                imm_score -= 500.0
+                risk += 500.0
+                reason = "Revisiting previous board state (loop penalty)"
             candidate_info.append((fm, imm_score, reason, risk, child, child_eval))
 
         candidate_info.sort(key=lambda item: (item[1] * 0.45 + item[5] * 0.55), reverse=True)

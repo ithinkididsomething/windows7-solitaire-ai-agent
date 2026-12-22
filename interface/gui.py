@@ -593,26 +593,38 @@ class SolitaireAgentGUI:
         def work() -> None:
             try:
                 self.memory.reset()
-                self._log("=== Autoplay started (<100ms AnytimeEngine + memory loop guard) ===")
+                visited_zhashes: set[int] = set()
+                self._log("=== Autoplay started (fast template mode + anti-ping-pong + loop guard) ===")
                 win0 = find_solitaire_window(self.config.perception)
                 if win0 is not None and not win0.is_minimized:
                     bring_window_to_front(win0)
-                    time.sleep(0.20)
+                    time.sleep(0.15)
                 consecutive_replans = 0
                 moves_done = 0
+                cached_img: np.ndarray | None = None
+                cached_recon: ReconstructionResult | None = None
                 while not self._stop_event.is_set() and moves_done < self.config.execution.max_total_moves:
+                    turn_start = time.perf_counter()
                     win = find_solitaire_window(self.config.perception)
                     if win is None or win.is_minimized:
                         self._log("Solitaire window lost. Stopping.")
                         break
-                    before_img = capture_window(win)
-                    recon = self.reconstructor.reconstruct(
-                        before_img,
-                        origin_x=win.client_rect.left,
-                        origin_y=win.client_rect.top,
-                        draw_mode=self.var_draw.get(),
-                        previous_state=self._last_state,
-                    )
+
+                    if cached_img is not None and cached_recon is not None:
+                        before_img = cached_img
+                        recon = cached_recon
+                        cached_img = None
+                        cached_recon = None
+                    else:
+                        before_img = capture_window(win)
+                        recon = self.reconstructor.reconstruct(
+                            before_img,
+                            origin_x=win.client_rect.left,
+                            origin_y=win.client_rect.top,
+                            draw_mode=self.var_draw.get(),
+                            previous_state=self._last_state,
+                            fast_mode=True,
+                        )
                     self._last_recon = recon
                     self._last_state = recon.state
                     self._show_bgr_image(before_img, recon)
@@ -624,7 +636,12 @@ class SolitaireAgentGUI:
 
                     legal = generate_legal_moves(recon.state, allow_foundation_rollback=self.config.solver.allow_foundation_rollback)
                     insight = self.analytics.record(recon.state)
-                    decision = self.engine.decide_from_game_state(recon.state, top_k=5)
+                    decision = self.engine.decide_from_game_state(
+                        recon.state,
+                        top_k=5,
+                        avoid_hashes=visited_zhashes,
+                    )
+                    visited_zhashes.add(int(decision.state_id, 16))
                     self._last_decision = decision
                     self.memory.record_state(
                         decision.state_id,
@@ -647,7 +664,6 @@ class SolitaireAgentGUI:
 
                     move = decision.selected_move
                     conf = decision.ranked_moves[0].confidence if decision.ranked_moves else 0.0
-                    self._log(f"[{moves_done + 1}] ({decision.decision_time_ms:.1f}ms) {move.describe()}")
                     expected = apply_move(recon.state, move)
                     outcome = self.executor.execute(recon.state, move, recon)
                     if not outcome.issued:
@@ -670,12 +686,20 @@ class SolitaireAgentGUI:
                         origin_y=win.client_rect.top,
                         draw_mode=recon.state.draw_mode,
                         previous_state=expected,
+                        fast_mode=True,
                     )
                     ver = verify_move(expected, after_recon.state, before_img, after_img)
+                    turn_ms = (time.perf_counter() - turn_start) * 1000.0
+                    self._log(
+                        f"[{moves_done}] (think={decision.decision_time_ms:.1f}ms, turn={turn_ms:.0f}ms) {move.describe()}"
+                    )
                     self._log("  " + ver.summary())
                     if ver.verified:
                         consecutive_replans = 0
                         self._last_state = after_recon.state
+                        # Reuse the already-captured & reconstructed post-move state next turn!
+                        cached_img = after_img
+                        cached_recon = after_recon
                     else:
                         consecutive_replans += 1
                         self._last_state = None
