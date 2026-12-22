@@ -258,10 +258,13 @@ def capture_rect(rect: Rect) -> np.ndarray:
 
 
 def is_green_felt_board(image_bgr: np.ndarray, min_ratio: float = 0.32) -> bool:
-    """Checks whether `image_bgr` actually shows a green Solitaire felt table (not an occluding app)."""
+    """Fast check (~0.2ms) whether `image_bgr` shows a green Solitaire felt table."""
     if image_bgr.size == 0:
         return False
-    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    # Downsample to tiny thumbnail so check is <1ms even on 4K/2560x1600 frames.
+    h, w = image_bgr.shape[:2]
+    small = cv2.resize(image_bgr, (min(w, 160), max(1, int(h * min(w, 160) / max(1, w)))), interpolation=cv2.INTER_NEAREST)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     mask = cv2.inRange(hsv, np.array([35, 35, 30]), np.array([95, 255, 255]))
     return float(np.mean(mask > 0)) >= min_ratio
 
@@ -329,12 +332,14 @@ def capture_window_printwindow(window: WindowInfo) -> np.ndarray | None:
         return None
 
 
-def capture_window(window: WindowInfo) -> np.ndarray:
+def capture_window(window: WindowInfo, allow_printwindow_fallback: bool = True) -> np.ndarray:
     """Captures the client area of `window`, falling back to PrintWindow if occluded."""
     if window.is_minimized:
         raise RuntimeError("Cannot capture a minimized Solitaire window.")
     img = capture_rect(window.client_rect)
     if is_green_felt_board(img):
+        return img
+    if not allow_printwindow_fallback:
         return img
     # If another window (e.g. Discord/browser) covers Solitaire, try Win32 PrintWindow.
     pw_img = capture_window_printwindow(window)

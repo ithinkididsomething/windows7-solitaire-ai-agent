@@ -616,7 +616,8 @@ class SolitaireAgentGUI:
                         cached_img = None
                         cached_recon = None
                     else:
-                        before_img = capture_window(win)
+                        # Solitaire is already brought to front; disable slow PrintWindow fallback during autoplay.
+                        before_img = capture_window(win, allow_printwindow_fallback=False)
                         recon = self.reconstructor.reconstruct(
                             before_img,
                             origin_x=win.client_rect.left,
@@ -679,7 +680,7 @@ class SolitaireAgentGUI:
                         conf,
                     )
                     moves_done += 1
-                    after_img = capture_window(win)
+                    after_img = capture_window(win, allow_printwindow_fallback=False)
                     after_recon = self.reconstructor.reconstruct(
                         after_img,
                         origin_x=win.client_rect.left,

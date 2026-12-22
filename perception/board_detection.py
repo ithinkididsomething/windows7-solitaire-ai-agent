@@ -60,28 +60,30 @@ class DetectedBoard:
 
 
 def detect_green_felt(image_bgr: np.ndarray, config: PerceptionConfig | None = None) -> Box:
-    """Locates the green felt playing surface in the captured Solitaire client image."""
+    """Locates the green felt playing surface quickly using a downsampled HSV mask."""
     cfg = config or PerceptionConfig()
     h, w = image_bgr.shape[:2]
-    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    scale = 0.25 if w > 800 else 1.0
+    small = cv2.resize(image_bgr, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST) if scale < 1.0 else image_bgr
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
     lower = np.array([cfg.green_felt_hue_range[0], cfg.green_felt_sat_min, cfg.green_felt_val_min])
     upper = np.array([cfg.green_felt_hue_range[1], 255, 255])
     mask = cv2.inRange(hsv, lower, upper)
 
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
 
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     if not contours:
-        # Fallback: assume the whole client area is the board.
         return Box(0, 0, w, max(1, h - 24))
 
     largest = max(contours, key=cv2.contourArea)
-    x, y, bw, bh = cv2.boundingRect(largest)
+    sx, sy, sbw, sbh = cv2.boundingRect(largest)
+    inv = 1.0 / scale
+    x, y, bw, bh = int(round(sx * inv)), int(round(sy * inv)), int(round(sbw * inv)), int(round(sbh * inv))
     if bw * bh < 0.25 * w * h:
-        # If felt detection caught a tiny patch, use the full client region.
         return Box(0, 0, w, max(1, h - 24))
-    return Box(x, y, bw, bh)
+    return Box(x, y, min(w - x, bw), min(h - y, bh))
 
 
 def _find_card_bands(
