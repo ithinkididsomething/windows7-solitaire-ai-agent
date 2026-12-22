@@ -106,6 +106,9 @@ class CardRecognizer:
         self.fallback_suit_templates: dict[int, list[np.ndarray]] = {}
         # Partial top-half suit templates for overlapped tableau cards
         self.suit_top_templates: dict[int, list[np.ndarray]] = {}
+        # Bounded crop-hash cache prevents endlessly re-running OCR/matching on unchanged images
+        self._result_cache: dict[str, RecognitionResult] = {}
+        self._max_cache_entries: int = 512
 
         self.load_templates()
 
@@ -126,6 +129,7 @@ class CardRecognizer:
 
     def load_templates(self) -> None:
         """Loads primary Windows 7 templates and secondary CC0 reference fallback templates."""
+        self._result_cache.clear()
         self.rank_templates = self._load_bank(self.templates_dir / "ranks", RANK_DIR_MAP, NORM_RANK_SIZE)
         self.suit_templates = self._load_bank(self.templates_dir / "suits", SUIT_DIR_MAP, NORM_SUIT_SIZE)
         self.fallback_rank_templates = self._load_bank(self.assets_dir / "rank_templates", RANK_DIR_MAP, NORM_RANK_SIZE)
@@ -375,6 +379,13 @@ class CardRecognizer:
                 recognition_method="no_templates",
             )
 
+        # Recognition loop guard: return cached result for identical unchanged crops
+        thumb = cv2.resize(vis_crop, (16, 16), interpolation=cv2.INTER_NEAREST)
+        cache_key = f"{run_ocr_if_uncertain}:{vis_crop.shape[0]}:{hash(thumb.tobytes())}"
+        cached = self._result_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         colour = self.detect_ink_colour(vis_crop, full_card_height=full_card_height)
         rank_glyph, suit_glyph, is_partial_suit = self.extract_corner_crops(
             vis_crop,
@@ -423,7 +434,7 @@ class CardRecognizer:
             ok = rank > 0 and suit >= 0 and overall >= threshold
 
         if not ok:
-            return RecognitionResult(
+            res = RecognitionResult(
                 card=Card.unknown(face_up=True),
                 confidence=overall,
                 is_empty=False,
@@ -435,19 +446,22 @@ class CardRecognizer:
                 recognition_method="+".join(method_parts),
                 status="unknown_visible",
             )
-
-        return RecognitionResult(
-            card=Card(suit=suit, rank=rank, face_up=True),
-            confidence=overall,
-            is_empty=False,
-            rank_confidence=r_conf,
-            suit_confidence=s_conf,
-            colour=colour,
-            ocr_rank=ocr_r,
-            template_rank=rank,
-            recognition_method="+".join(method_parts),
-            status="recognized",
-        )
+        else:
+            res = RecognitionResult(
+                card=Card(suit=suit, rank=rank, face_up=True),
+                confidence=overall,
+                is_empty=False,
+                rank_confidence=r_conf,
+                suit_confidence=s_conf,
+                colour=colour,
+                ocr_rank=ocr_r,
+                template_rank=rank,
+                recognition_method="+".join(method_parts),
+                status="recognized",
+            )
+        if len(self._result_cache) < self._max_cache_entries:
+            self._result_cache[cache_key] = res
+        return res
 
     def save_template(
         self,

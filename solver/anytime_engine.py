@@ -175,7 +175,11 @@ class AnytimeEngine:
 
         # Stage 3: Adaptive anytime iterative-deepening lookahead search
         sr_start = time.perf_counter()
-        transposition: dict[int, float] = {state.zhash: evaluate_fast_state(state, self.weights)}
+        # Bounded depth-aware transposition table: zhash -> (best_depth_left, score)
+        max_tt_entries = 50000
+        transposition: dict[int, tuple[int, float]] = {
+            state.zhash: (0, evaluate_fast_state(state, self.weights))
+        }
         lookahead_scores: dict[int, float] = {i: item[5] for i, item in enumerate(candidate_info)}
         states_searched = len(candidate_info)
         duplicates = 0
@@ -204,11 +208,15 @@ class AnytimeEngine:
                     term_reason = "winning_line_found"
                     break
 
+                # Active recursion path prevents any circular move sequence inside search.
+                active_path: set[int] = {state.zhash, child.zhash}
                 best_val, searched_sub, dup_sub, b_sum, b_cnt = self._depth_limited_best(
                     child,
                     depth - 1,
                     search_deadline,
                     transposition,
+                    active_path,
+                    max_tt_entries=max_tt_entries,
                     beam_limit=3 if n_cands > 5 else 4,
                 )
                 states_searched += searched_sub
@@ -287,10 +295,12 @@ class AnytimeEngine:
         state: FastState,
         depth_left: int,
         deadline: float,
-        transposition: dict[int, float],
+        transposition: dict[int, tuple[int, float]],
+        active_path: set[int],
+        max_tt_entries: int = 50000,
         beam_limit: int = 3,
     ) -> tuple[float, int, int, int, int]:
-        """Fast beam-pruned depth-limited lookahead with transposition table."""
+        """Cycle-safe beam-pruned depth-limited lookahead with bounded transposition table."""
         if state.is_won:
             return 100000.0, 1, 0, 0, 0
         if depth_left <= 0 or time.perf_counter() >= deadline:
@@ -306,13 +316,21 @@ class AnytimeEngine:
             if fm.kind == 6 and state.stock_passes >= self.max_stock_recycles:
                 continue
             nxt = apply_fast_move(state, fm)
+            # Active-path cycle check prevents circular recursion completely.
+            if nxt.zhash in active_path:
+                dups += 1
+                continue
             cached = transposition.get(nxt.zhash)
             if cached is not None:
-                dups += 1
-                scored_children.append((cached, nxt))
+                c_depth, c_score = cached
+                if c_depth >= depth_left:
+                    dups += 1
+                    continue
+                scored_children.append((c_score, nxt))
                 continue
             sc = evaluate_fast_state(nxt, self.weights)
-            transposition[nxt.zhash] = sc
+            if len(transposition) < max_tt_entries:
+                transposition[nxt.zhash] = (depth_left, sc)
             scored_children.append((sc, nxt))
 
         if not scored_children:
@@ -327,9 +345,19 @@ class AnytimeEngine:
         for _, child in scored_children[:beam_limit]:
             if time.perf_counter() >= deadline:
                 break
-            val, s2, d2, bs2, bc2 = self._depth_limited_best(
-                child, depth_left - 1, deadline, transposition, beam_limit=max(2, beam_limit - 1)
-            )
+            active_path.add(child.zhash)
+            try:
+                val, s2, d2, bs2, bc2 = self._depth_limited_best(
+                    child,
+                    depth_left - 1,
+                    deadline,
+                    transposition,
+                    active_path,
+                    max_tt_entries=max_tt_entries,
+                    beam_limit=max(2, beam_limit - 1),
+                )
+            finally:
+                active_path.discard(child.zhash)
             searched += s2
             dups += d2
             b_sum += bs2
