@@ -182,7 +182,9 @@ class LoopController:
             known_count=state.known_count,
             legal_moves=legal_move_count,
         )
-        if snap.is_better_than(self.last_progress):
+        if self.last_progress is None:
+            self.no_progress_moves = 0
+        elif snap.is_better_than(self.last_progress):
             self.no_progress_moves = 0
             # New meaningful progress clears stale stock/waste cycle memory
             self.stock_waste_configs.clear()
