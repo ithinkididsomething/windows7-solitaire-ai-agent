@@ -249,15 +249,14 @@ def detect_board(image_bgr: np.ndarray, config: PerceptionConfig | None = None) 
         else:
             tab_y = top_y + card_h + int(board.h * 0.055)
     else:
-        # Fallback: proportional 7-column Windows 7 Solitaire layout
-        pad_x = int(board.w * 0.032)
-        usable_w = board.w - 2 * pad_x
-        gap_x = int(usable_w * 0.022)
-        card_w = int((usable_w - 6 * gap_x) / 7)
-        card_h = int(card_w * 1.42)
-        top_y = board.y + int(board.h * 0.045)
-        tab_y = top_y + card_h + int(board.h * 0.055)
-        col_xs = [board.x + pad_x + i * (card_w + gap_x) for i in range(7)]
+        # Exact proportional 7-column Windows 7 Solitaire layout (works even when columns are empty!)
+        card_w = int(round(board.w * 0.0824))
+        card_h = int(round(card_w * 1.45))
+        col_step = board.w * 0.1252
+        start_x = board.x + int(round(board.w * 0.0836))
+        top_y = board.y + int(round(board.h * 0.040))
+        tab_y = board.y + int(round(board.h * 0.300))
+        col_xs = [start_x + int(round(i * col_step)) for i in range(7)]
 
     tab_h = max(card_h, board.y2 - tab_y - int(board.h * 0.02))
 

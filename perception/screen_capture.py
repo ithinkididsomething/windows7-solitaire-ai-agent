@@ -257,11 +257,90 @@ def capture_rect(rect: Rect) -> np.ndarray:
         return cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
 
 
+def is_green_felt_board(image_bgr: np.ndarray, min_ratio: float = 0.32) -> bool:
+    """Checks whether `image_bgr` actually shows a green Solitaire felt table (not an occluding app)."""
+    if image_bgr.size == 0:
+        return False
+    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, np.array([35, 35, 30]), np.array([95, 255, 255]))
+    return float(np.mean(mask > 0)) >= min_ratio
+
+
+def capture_window_printwindow(window: WindowInfo) -> np.ndarray | None:
+    """Captures a window's client pixels via Win32 PrintWindow (works even if occluded)."""
+    try:
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
+        w = max(1, window.client_rect.width)
+        h = max(1, window.client_rect.height)
+
+        hwnd_dc = user32.GetWindowDC(window.hwnd)
+        if not hwnd_dc:
+            return None
+        mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
+        bmp = gdi32.CreateCompatibleBitmap(hwnd_dc, w, h)
+        old_bmp = gdi32.SelectObject(mem_dc, bmp)
+
+        PW_CLIENTONLY = 0x00000001
+        PW_RENDERFULLCONTENT = 0x00000002
+        ok = user32.PrintWindow(window.hwnd, mem_dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT)
+        if not ok:
+            ok = user32.PrintWindow(window.hwnd, mem_dc, PW_CLIENTONLY)
+
+        if not ok:
+            gdi32.SelectObject(mem_dc, old_bmp)
+            gdi32.DeleteObject(bmp)
+            gdi32.DeleteDC(mem_dc)
+            user32.ReleaseDC(window.hwnd, hwnd_dc)
+            return None
+
+        class BITMAPINFOHEADER(ctypes.Structure):
+            _fields_ = [
+                ("biSize", wintypes.DWORD),
+                ("biWidth", wintypes.LONG),
+                ("biHeight", wintypes.LONG),
+                ("biPlanes", wintypes.WORD),
+                ("biBitCount", wintypes.WORD),
+                ("biCompression", wintypes.DWORD),
+                ("biSizeImage", wintypes.DWORD),
+                ("biXPelsPerMeter", wintypes.LONG),
+                ("biYPelsPerMeter", wintypes.LONG),
+                ("biClrUsed", wintypes.DWORD),
+                ("biClrImportant", wintypes.DWORD),
+            ]
+
+        bmi = BITMAPINFOHEADER()
+        bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bmi.biWidth = w
+        bmi.biHeight = -h  # top-down DIB
+        bmi.biPlanes = 1
+        bmi.biBitCount = 32
+        bmi.biCompression = 0
+
+        buf = np.empty((h, w, 4), dtype=np.uint8)
+        gdi32.GetDIBits(mem_dc, bmp, 0, h, buf.ctypes.data_as(ctypes.c_void_p), ctypes.byref(bmi), 0)
+
+        gdi32.SelectObject(mem_dc, old_bmp)
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mem_dc)
+        user32.ReleaseDC(window.hwnd, hwnd_dc)
+        return cv2.cvtColor(buf, cv2.COLOR_BGRA2BGR)
+    except Exception:
+        return None
+
+
 def capture_window(window: WindowInfo) -> np.ndarray:
-    """Captures the client area of `window` as a BGR numpy array."""
+    """Captures the client area of `window`, falling back to PrintWindow if occluded."""
     if window.is_minimized:
         raise RuntimeError("Cannot capture a minimized Solitaire window.")
-    return capture_rect(window.client_rect)
+    img = capture_rect(window.client_rect)
+    if is_green_felt_board(img):
+        return img
+    # If another window (e.g. Discord/browser) covers Solitaire, try Win32 PrintWindow.
+    pw_img = capture_window_printwindow(window)
+    if pw_img is not None and is_green_felt_board(pw_img):
+        return pw_img
+    return img
 
 
 def bring_window_to_front(window: WindowInfo) -> None:
