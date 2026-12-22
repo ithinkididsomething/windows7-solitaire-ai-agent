@@ -169,15 +169,21 @@ class CardRecognizer:
             return True
         x1 = max(0, int(w * 0.22))
         x2 = min(w, max(x1 + 2, int(w * 0.78)))
-        y_top_end = min(h, max(6, int((full_card_height or h) * 0.10)))
+        y_top_end = min(h, max(10, int((full_card_height or h) * 0.24)))
         header = crop_bgr[:y_top_end, x1:x2]
         if header.size == 0:
             return True
         hsv = cv2.cvtColor(header, cv2.COLOR_BGR2HSV)
-        white_ratio = float(np.mean((hsv[:, :, 1] < 40) & (hsv[:, :, 2] > 205)))
-        if white_ratio > 0.55:
+        # Ignore any green felt margin above the card's actual top edge
+        non_felt = ~((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] >= 35) & (hsv[:, :, 2] >= 30))
+        if np.count_nonzero(non_felt) < 12:
+            return True
+        nf_sat = hsv[:, :, 1][non_felt]
+        nf_val = hsv[:, :, 2][non_felt]
+        white_ratio = float(np.mean((nf_sat < 45) & (nf_val > 200)))
+        if white_ratio > 0.48:
             return False
-        return float(np.mean(hsv[:, :, 1])) > self.config.face_down_sat_threshold
+        return float(np.mean(nf_sat)) > self.config.face_down_sat_threshold
 
     def _ink_mask(self, roi_bgr: np.ndarray) -> np.ndarray:
         min_ch = np.min(roi_bgr, axis=2)
