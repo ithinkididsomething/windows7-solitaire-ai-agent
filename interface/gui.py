@@ -30,8 +30,8 @@ from perception.screen_capture import (
 )
 from perception.state_reconstruction import ReconstructionResult, StateReconstructor
 from solver.analytics import GameAnalytics, StateInsight
-from solver.planner import Planner
-from solver.search import SearchResult
+from solver.anytime_engine import AnytimeEngine, DecisionResult, LatencyBudget
+from solver.memory import SessionMemory
 
 # Dark emerald / slate palette
 BG_DARK = "#0f1715"
@@ -84,9 +84,12 @@ class SolitaireAgentGUI:
         self.root.configure(bg=BG_DARK)
 
         self.reconstructor = StateReconstructor(config=self.config.perception)
-        self.planner = Planner(config=self.config.solver)
+        self.engine = AnytimeEngine(
+            budget=LatencyBudget(state_update_ms=5.0, move_gen_ms=5.0, eval_ms=10.0, search_ms=55.0, dispatch_ms=20.0),
+        )
         self.executor = ActionExecutor(config=self.config.execution)
         self.analytics = GameAnalytics()
+        self.memory = SessionMemory()
 
         self._stop_event = threading.Event()
         self._worker: threading.Thread | None = None
@@ -96,7 +99,7 @@ class SolitaireAgentGUI:
 
         self._last_state: GameState | None = None
         self._last_recon: ReconstructionResult | None = None
-        self._last_result: SearchResult | None = None
+        self._last_decision: DecisionResult | None = None
 
         self.var_algo = tk.StringVar(value=self.config.solver.default_algorithm)
         self.var_draw = tk.IntVar(value=1)
@@ -314,8 +317,8 @@ class SolitaireAgentGUI:
             ("safe_found", "Safe → Found"),
             ("legal", "Legal Moves"),
             ("explored", "States Explored"),
-            ("time", "Search Time"),
-            ("guaranteed", "Guaranteed"),
+            ("time", "Decision Time"),
+            ("guaranteed", "Draws No Prog"),
         ]
         for idx, (key, label) in enumerate(metric_defs):
             r, c = divmod(idx, 2)
@@ -395,7 +398,7 @@ class SolitaireAgentGUI:
         self,
         state: GameState | None,
         legal_count: int,
-        result: SearchResult | None,
+        decision: DecisionResult | None,
         insight: StateInsight | None = None,
     ) -> None:
         def apply() -> None:
@@ -408,20 +411,18 @@ class SolitaireAgentGUI:
                 self._metric_vars["unseen_rb"].set(f"{insight.unseen_red}R / {insight.unseen_black}B")
                 self._metric_vars["safe_found"].set(str(insight.safe_foundation_moves))
             self._metric_vars["legal"].set(str(legal_count))
-            if result is not None:
-                self._metric_vars["explored"].set(f"{result.states_explored:,}")
-                self._metric_vars["time"].set(f"{result.search_time_seconds:.3f}s")
-                self._metric_vars["guaranteed"].set("YES" if result.guaranteed else "NO")
+            if decision is not None:
+                self._metric_vars["explored"].set(f"{decision.search_states:,}")
+                self._metric_vars["time"].set(f"{decision.decision_time_ms:.1f}ms")
+                self._metric_vars["guaranteed"].set(str(self.memory.draws_since_progress))
 
             self.moves_list.delete(0, "end")
-            moves: list[Move] = result.moves if result else []
-            if not moves:
+            cands = decision.ranked_moves if decision else []
+            if not cands:
                 self.moves_list.insert("end", "No moves planned.")
             else:
-                for i, m in enumerate(moves[:60], start=1):
-                    self.moves_list.insert("end", f"{i}. {m.describe()}")
-                if len(moves) > 60:
-                    self.moves_list.insert("end", f"... ({len(moves) - 60} more moves)")
+                for c in cands:
+                    self.moves_list.insert("end", f"#{c.rank} [{c.score:.1f}] {c.move_str}")
 
         self.root.after(0, apply)
 
@@ -511,28 +512,36 @@ class SolitaireAgentGUI:
 
             legal = generate_legal_moves(recon.state, allow_foundation_rollback=self.config.solver.allow_foundation_rollback)
             insight = self.analytics.record(recon.state)
-            self._set_status("Searching…", "#78350f", "#fde68a")
-            algo = self.var_algo.get()
-            result = self.planner.plan(recon.state, algorithm=algo)
-            self._last_result = result
-            self._update_metrics(recon.state, len(legal), result, insight)
+            self._set_status("Searching (<100ms)…", "#78350f", "#fde68a")
+            decision = self.engine.decide_from_game_state(recon.state, top_k=5)
+            self._last_decision = decision
+            self.memory.record_state(decision.state_id, recon.state.waste[-1] if recon.state.waste else None)
+            self._update_metrics(recon.state, len(legal), decision, insight)
 
-            self._log(f"=== Live Analysis ({algo}) ===")
+            self._log(
+                f"=== Live Analysis ({decision.decision_time_ms:.1f}ms, depth={decision.search_depth}, "
+                f"states={decision.search_states}, dups={decision.duplicates_rejected}) ==="
+            )
             for line in insight.summary().splitlines():
                 self._log("  " + line)
-            self._log(result.summary())
+            for c in decision.ranked_moves[:3]:
+                self._log(f"  #{c.rank} [{c.score:.1f} conf={c.confidence:.2f}] {c.move_str} — {c.reason}")
             for w in recon.warnings[:6]:
                 self._log(f"  ! {w}")
             if len(recon.warnings) > 6:
                 self._log(f"  ! ... ({len(recon.warnings) - 6} more warnings)")
 
-            self._set_status("Path found" if result.moves else "No winning path", "#064e3b", "#a7f3d0")
+            self._set_status(
+                f"Ready ({decision.decision_time_ms:.0f}ms)" if decision.selected_move else "No winning path",
+                "#064e3b",
+                "#a7f3d0",
+            )
 
         self._run_bg(work)
 
     def on_step(self) -> None:
         def work() -> None:
-            if self._last_state is None or self._last_recon is None or self._last_result is None or not self._last_result.moves:
+            if self._last_state is None or self._last_recon is None or self._last_decision is None or self._last_decision.selected_move is None:
                 self._log("Run 'Analyse Live' first to inspect the board and plan a move.")
                 return
             win = find_solitaire_window(self.config.perception)
@@ -540,7 +549,7 @@ class SolitaireAgentGUI:
                 self._log("Solitaire window is not visible.")
                 return
 
-            move = self._last_result.moves[0]
+            move = self._last_decision.selected_move
             self._set_status("Executing move…", "#78350f", "#fde68a")
             self._log(f"Executing: {move.describe()}")
             try:
@@ -583,11 +592,12 @@ class SolitaireAgentGUI:
 
         def work() -> None:
             try:
-                self._log("=== Autoplay started (move cursor to top-left corner to abort) ===")
+                self.memory.reset()
+                self._log("=== Autoplay started (<100ms AnytimeEngine + memory loop guard) ===")
                 win0 = find_solitaire_window(self.config.perception)
                 if win0 is not None and not win0.is_minimized:
                     bring_window_to_front(win0)
-                    time.sleep(0.25)
+                    time.sleep(0.20)
                 consecutive_replans = 0
                 moves_done = 0
                 while not self._stop_event.is_set() and moves_done < self.config.execution.max_total_moves:
@@ -614,27 +624,44 @@ class SolitaireAgentGUI:
 
                     legal = generate_legal_moves(recon.state, allow_foundation_rollback=self.config.solver.allow_foundation_rollback)
                     insight = self.analytics.record(recon.state)
-                    result = self.planner.plan(recon.state, algorithm=self.var_algo.get())
-                    self._last_result = result
-                    self._update_metrics(recon.state, len(legal), result, insight)
+                    decision = self.engine.decide_from_game_state(recon.state, top_k=5)
+                    self._last_decision = decision
+                    self.memory.record_state(
+                        decision.state_id,
+                        recon.state.waste[-1] if recon.state.waste else None,
+                    )
+                    self._update_metrics(recon.state, len(legal), decision, insight)
+
+                    loop_reason = self.memory.should_stop_for_loop(decision.state_id)
+                    if loop_reason is not None:
+                        self._log(f"MEMORY LOOP GUARD: {loop_reason}")
+                        self._set_status("Stopped: draw loop", "#78350f", "#fde68a")
+                        break
+
                     if insight.newly_revealed:
                         self._log(f"  NEWLY REVEALED: {', '.join(insight.newly_revealed)}")
-                    if insight.stagnation_turns >= 4:
-                        self._log(f"  ! Stagnation alert ({insight.stagnation_turns} turns without new cards)")
-
-                    if not result.moves:
+                    if decision.selected_move is None:
                         self._log("No viable moves found. Stopping.")
                         self._set_status("No path found", "#7f1d1d", "#fecaca")
                         break
 
-                    move = result.moves[0]
-                    self._log(f"[{moves_done + 1}] {move.describe()}")
+                    move = decision.selected_move
+                    conf = decision.ranked_moves[0].confidence if decision.ranked_moves else 0.0
+                    self._log(f"[{moves_done + 1}] ({decision.decision_time_ms:.1f}ms) {move.describe()}")
                     expected = apply_move(recon.state, move)
                     outcome = self.executor.execute(recon.state, move, recon)
                     if not outcome.issued:
                         self._log(f"Stopped: {outcome.reason}")
                         break
 
+                    self.memory.record_move(
+                        decision.state_id,
+                        move.kind,
+                        move.describe(),
+                        decision.decision_time_ms,
+                        decision.search_states,
+                        conf,
+                    )
                     moves_done += 1
                     after_img = capture_window(win)
                     after_recon = self.reconstructor.reconstruct(
