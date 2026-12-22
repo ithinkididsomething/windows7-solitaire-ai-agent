@@ -234,9 +234,9 @@ class LoopController:
         if is_immediate_reversal(last, move):
             return True, "Immediate reversal of last move"
 
-        # 3. Same card bouncing between 2 or more piles repeatedly
+        # 3. Same card bouncing between 2 or more piles repeatedly (only within tight 4-move window)
         if move.card_id >= 0:
-            card_moves = [m for m in recent if m.card_id == move.card_id and m.kind not in (5, 6)]
+            card_moves = [m for m in recent[-4:] if m.card_id == move.card_id and m.kind not in (5, 6)]
             if len(card_moves) >= 2:
                 return True, f"Same card (id={move.card_id}) moved repeatedly between piles"
 

@@ -655,15 +655,12 @@ class SolitaireAgentGUI:
 
                     loop_reason = self.memory.should_stop_for_loop(decision.state_id)
                     if loop_reason is not None:
-                        self._log(f"DRAW LOOP — CLOSING AUTOPLAY: {loop_reason}")
-                        self._set_status("Draw loop — closing", "#7f1d1d", "#fecaca")
-                        self.root.after(250, self.root.destroy)
+                        self._log(f"DRAW LOOP — STOPPING AUTOPLAY: {loop_reason}")
+                        self._set_status("Stopped: draw loop", "#7f1d1d", "#fecaca")
                         break
 
                     if insight.newly_revealed:
                         self._log(f"  NEWLY REVEALED: {', '.join(insight.newly_revealed)}")
-                    # Loop-breaker: if top choice repeats or resembles recent moves,
-                    # step down optimal -> lower -> lower to force a genuinely different move.
                     chosen_cand = decision.ranked_moves[0] if decision.ranked_moves else None
                     if chosen_cand is None:
                         self._log("No viable moves found. Stopping.")
@@ -674,12 +671,11 @@ class SolitaireAgentGUI:
                     if similar:
                         alt = self.loop_ctrl.select_loop_breaking_move(decision.ranked_moves)
                         if alt is not None:
-                            self._log(f"  LOOP BREAKER ({sim_reason}) -> forcing #{alt.rank}: {alt.move_str}")
+                            self._log(f"  LOOP BREAKER ({sim_reason}) -> #{alt.rank}: {alt.move_str}")
                             chosen_cand = alt
                         elif chosen_cand.move.kind in (5, 6):
-                            self._log(f"  DRAW LOOP — no non-looping move left ({sim_reason}). Closing.")
-                            self._set_status("Draw loop — closing", "#7f1d1d", "#fecaca")
-                            self.root.after(250, self.root.destroy)
+                            self._log(f"  DRAW LOOP — no non-looping move left ({sim_reason}). Stopping.")
+                            self._set_status("Stopped: draw loop", "#7f1d1d", "#fecaca")
                             break
 
                     from engine.fast_state import fast_move_to_move, from_game_state
@@ -732,8 +728,20 @@ class SolitaireAgentGUI:
             except FailsafeTriggered as exc:
                 self._log(f"FAILSAFE ABORT: {exc}")
                 self._set_status("Failsafe aborted", "#7f1d1d", "#fecaca")
+            except Exception as exc:
+                self._log(f"AUTOPLAY ERROR: {type(exc).__name__}: {exc}")
+                self._set_status("Stopped: error", "#7f1d1d", "#fecaca")
             finally:
-                self.root.after(0, lambda: (self.btn_autoplay.configure(state="normal"), self.btn_stop.configure(state="disabled")))
+                def _restore_btns() -> None:
+                    try:
+                        self.btn_autoplay.configure(state="normal")
+                        self.btn_stop.configure(state="disabled")
+                    except tk.TclError:
+                        pass
+                try:
+                    self.root.after(0, _restore_btns)
+                except tk.TclError:
+                    pass
 
         self._run_bg(work)
 
