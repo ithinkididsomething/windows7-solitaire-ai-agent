@@ -6,7 +6,7 @@ Bridges legal move generation, unknown-card awareness, and search algorithms.
 from __future__ import annotations
 
 from config.settings import SolverConfig
-from engine.game_state import GameState, Move
+from engine.game_state import GameState
 from engine.move_generator import generate_legal_moves
 from solver.evaluator import evaluate_state, possible_hidden_identities
 from solver.heuristics import prioritize_moves

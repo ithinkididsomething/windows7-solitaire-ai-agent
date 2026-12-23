@@ -21,7 +21,6 @@ from decision_engine.strategic_evaluator import analyze_foundation_dependency
 from decision_engine.strategic_planner import StrategicPlanner, compute_shaping_reward
 from engine.fast_state import (
     CARD_BIT,
-    FACE_DOWN_OFFSET,
     MV_DRAW,
     MV_RECYCLE,
     MV_T2F,

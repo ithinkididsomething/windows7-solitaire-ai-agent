@@ -28,7 +28,7 @@ from engine.fast_state import (
 )
 from engine.game_state import GameState, Move
 from learning.features import ACTION_TYPE_NAMES, pattern_signature
-from learning.models import DEFAULT_MODELS_DIR, ModelBundle
+from learning.models import ModelBundle
 from memory.database import MemoryDB
 
 

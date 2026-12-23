@@ -17,7 +17,6 @@ from engine.card import (
     RANK_SHORT,
     SPADES,
     SUIT_SYMBOLS,
-    Card,
     card_from_id,
 )
 from engine.game_state import GameState, Move

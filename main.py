@@ -11,7 +11,6 @@ Modes:
 from __future__ import annotations
 
 import argparse
-import sys
 
 from config.settings import AgentConfig, CAPTURES_DIR
 from engine.game_state import GameState

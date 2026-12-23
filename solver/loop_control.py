@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
 
-from engine.fast_state import MV_F2T, MV_T2F, MV_T2T, MV_W2F, MV_W2T, FastMove, FastState
+from engine.fast_state import MV_F2T, MV_T2F, MV_T2T, MV_W2F, FastMove, FastState
 
 
 @dataclass

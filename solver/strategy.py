@@ -23,8 +23,6 @@ from engine.fast_state import (
     FastState,
     code_is_face_up,
     code_is_known_up,
-    fast_move_to_move,
-    generate_fast_moves,
 )
 
 

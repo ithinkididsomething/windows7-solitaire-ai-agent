@@ -853,7 +853,7 @@ class SolitaireAgentGUI:
                         if gui_game_id is not None:
                             try:
                                 from engine.fast_state import from_game_state as _fgs
-                                from learning.features import ACTION_TYPE_NAMES, extract_action_features, extract_state_features, pattern_signature
+                                from learning.features import ACTION_TYPE_NAMES, extract_state_features, pattern_signature
                                 _fs_cur = _fgs(recon.state)
                                 gui_patterns.append((pattern_signature(_fs_cur, cm), ACTION_TYPE_NAMES.get(cm.kind, "OTHER")))
                                 self.memory_db.record_decision(
