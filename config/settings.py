@@ -43,7 +43,7 @@ class SolverConfig:
 class ExecutionConfig:
     default_mode: ExecutionMode = "analyse"
     animation_wait_seconds: float = 0.16
-    stock_click_wait_seconds: float = 0.24
+    stock_click_wait_seconds: float = 0.30
     drag_duration_seconds: float = 0.07
     drag_steps: int = 6
     click_hold_seconds: float = 0.02

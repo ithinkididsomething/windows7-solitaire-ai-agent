@@ -167,9 +167,11 @@ class CardRecognizer:
         h, w = crop_bgr.shape[:2]
         if full_card_height and h < int(full_card_height * 0.13):
             return True
-        x1 = max(0, int(w * 0.22))
-        x2 = min(w, max(x1 + 2, int(w * 0.78)))
-        y_top_end = min(h, max(10, int((full_card_height or h) * 0.24)))
+        # Inspect the thin pure-white top margin above face-card artwork (avoids tree/castle pictures
+        # on K/Q/J cards being misclassified as patterned card backs).
+        x1 = max(0, int(w * 0.18))
+        x2 = min(w, max(x1 + 2, int(w * 0.82)))
+        y_top_end = min(h, max(10, int((full_card_height or h) * 0.14)))
         header = crop_bgr[:y_top_end, x1:x2]
         if header.size == 0:
             return True
@@ -177,11 +179,18 @@ class CardRecognizer:
         # Ignore any green felt margin above the card's actual top edge
         non_felt = ~((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] >= 35) & (hsv[:, :, 2] >= 30))
         if np.count_nonzero(non_felt) < 12:
-            return True
+            # Expand scan slightly downward if top edge sat in green felt margin
+            y_top_end2 = min(h, max(12, int((full_card_height or h) * 0.24)))
+            header = crop_bgr[:y_top_end2, x1:x2]
+            hsv = cv2.cvtColor(header, cv2.COLOR_BGR2HSV)
+            non_felt = ~((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] >= 35) & (hsv[:, :, 2] >= 30))
+            if np.count_nonzero(non_felt) < 12:
+                return True
         nf_sat = hsv[:, :, 1][non_felt]
         nf_val = hsv[:, :, 2][non_felt]
-        white_ratio = float(np.mean((nf_sat < 45) & (nf_val > 200)))
-        if white_ratio > 0.48:
+        # Card backs are heavily blue-saturated; white card headers have high value & low saturation
+        white_ratio = float(np.mean((nf_sat < 55) & (nf_val > 195)))
+        if white_ratio > 0.35:
             return False
         return float(np.mean(nf_sat)) > self.config.face_down_sat_threshold
 
