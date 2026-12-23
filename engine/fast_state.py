@@ -242,7 +242,28 @@ def from_game_state(state: GameState) -> FastState:
     )
 
 
-def fast_move_to_move(state: FastState, fm: FastMove) -> Move:
+def resolve_foundation_index(game_state: GameState | None, suit: int) -> int:
+    """Maps a suit ID (0..3) to its actual pile index inside `game_state.foundations`.
+
+    `FastState.foundations` is suit-indexed, whereas `GameState.foundations` stores
+    piles in their physical on-screen order (left to right).
+    """
+    if game_state is None:
+        return suit
+    for i, f in enumerate(game_state.foundations):
+        if f and not f[-1].is_unknown and f[0].suit == suit:
+            return i
+    for i, f in enumerate(game_state.foundations):
+        if not f:
+            return i
+    return suit
+
+
+def fast_move_to_move(
+    state: FastState,
+    fm: FastMove,
+    game_state: GameState | None = None,
+) -> Move:
     """Converts a FastMove back into a readable engine.game_state.Move."""
     card = card_from_id(fm.card_id, face_up=True) if fm.card_id >= 0 else None
     if fm.kind == MV_T2T:
@@ -250,11 +271,14 @@ def fast_move_to_move(state: FastState, fm: FastMove) -> Move:
     if fm.kind == MV_W2T:
         return Move("waste_to_tableau", "waste", 0, "tableau", fm.dst, fm.card_idx, 1, False, card)
     if fm.kind == MV_T2F:
-        return Move("tableau_to_foundation", "tableau", fm.src, "foundation", fm.dst, fm.card_idx, 1, fm.reveals_hidden, card)
+        dst_i = resolve_foundation_index(game_state, fm.dst)
+        return Move("tableau_to_foundation", "tableau", fm.src, "foundation", dst_i, fm.card_idx, 1, fm.reveals_hidden, card)
     if fm.kind == MV_W2F:
-        return Move("waste_to_foundation", "waste", 0, "foundation", fm.dst, fm.card_idx, 1, False, card)
+        dst_i = resolve_foundation_index(game_state, fm.dst)
+        return Move("waste_to_foundation", "waste", 0, "foundation", dst_i, fm.card_idx, 1, False, card)
     if fm.kind == MV_F2T:
-        return Move("foundation_to_tableau", "foundation", fm.src, "tableau", fm.dst, fm.card_idx, 1, False, card)
+        src_i = resolve_foundation_index(game_state, fm.src)
+        return Move("foundation_to_tableau", "foundation", src_i, "tableau", fm.dst, fm.card_idx, 1, False, card)
     if fm.kind == MV_DRAW:
         return Move("draw_stock", "stock", 0, "waste", 0, -1, fm.num_cards, False, None)
     return Move("recycle_stock", "waste", 0, "stock", 0, -1, fm.num_cards, False, None)

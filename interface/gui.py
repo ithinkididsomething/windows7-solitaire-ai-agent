@@ -704,7 +704,7 @@ class SolitaireAgentGUI:
                             pass
 
                     from engine.fast_state import fast_move_to_move, from_game_state
-                    move = fast_move_to_move(from_game_state(recon.state), chosen_cand.move)
+                    move = fast_move_to_move(from_game_state(recon.state), chosen_cand.move, game_state=recon.state)
                     conf = chosen_cand.confidence
                     expected = apply_move(recon.state, move)
                     outcome = self.executor.execute(recon.state, move, recon)

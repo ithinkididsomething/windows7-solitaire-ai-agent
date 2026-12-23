@@ -120,6 +120,7 @@ class AnytimeEngine:
             top_k=top_k,
             pre_elapsed_update_ms=update_ms,
             avoid_hashes=avoid_hashes,
+            game_state=state,
         )
 
     def decide(
@@ -128,6 +129,7 @@ class AnytimeEngine:
         top_k: int = 5,
         pre_elapsed_update_ms: float = 0.0,
         avoid_hashes: set[int] | None = None,
+        game_state: GameState | None = None,
     ) -> DecisionResult:
         total_start = time.perf_counter()
         # Allocate actual search deadline inside the 100ms total budget.
@@ -252,7 +254,7 @@ class AnytimeEngine:
 
         ranked: list[RankedCandidate] = []
         for rank_idx, (combined, fm, imm, lk, risk, reason) in enumerate(scored_rows[:top_k], start=1):
-            mv = fast_move_to_move(state, fm)
+            mv = fast_move_to_move(state, fm, game_state=game_state)
             ranked.append(
                 RankedCandidate(
                     rank=rank_idx,
@@ -268,7 +270,7 @@ class AnytimeEngine:
             )
 
         best_fm = ranked[0].move
-        best_mv = fast_move_to_move(state, best_fm)
+        best_mv = fast_move_to_move(state, best_fm, game_state=game_state)
         total_ms = (time.perf_counter() - total_start) * 1000.0 + pre_elapsed_update_ms
 
         result = DecisionResult(
