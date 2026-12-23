@@ -93,3 +93,23 @@ def test_engine_prefers_waiting_setup_move_that_unlocks_waste():
     assert dec.selected_move.kind == "tableau_to_tableau"
     assert dec.selected_move.source_index == 0
     assert dec.selected_move.dest_index == 1
+
+
+def test_foundation_move_maps_suit_to_physical_pile_index():
+    from engine.card import CLUBS, DIAMONDS, SPADES, Card
+    from engine.rules import is_valid_move
+    # Clubs is in Foundation 1 (index 0), Diamonds in 2 (index 1), Spades in 3 (index 2).
+    gs = GameState(
+        waste=(Card(CLUBS, 2, True),),
+        foundations=(
+            (Card(CLUBS, 1, True),),
+            (Card(DIAMONDS, 1, True), Card(DIAMONDS, 2, True)),
+            (Card(SPADES, 1, True),),
+            (),
+        ),
+    )
+    dec = AnytimeEngine(budget=LatencyBudget(search_ms=25.0, eval_ms=5.0)).decide_from_game_state(gs, top_k=3)
+    assert dec.selected_move is not None
+    assert dec.selected_move.kind == "waste_to_foundation"
+    assert dec.selected_move.dest_index == 0  # Foundation 1 (Clubs), NOT Foundation 3 (Spades)
+    assert is_valid_move(gs, dec.selected_move) is True
