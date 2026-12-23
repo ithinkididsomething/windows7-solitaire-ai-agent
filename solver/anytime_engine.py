@@ -216,8 +216,9 @@ class AnytimeEngine:
                 imm_score -= 500.0
                 risk += 500.0
                 reason = "Revisiting previous board state (loop penalty)"
-            # Map future move sets to catch multi-step loops before committing.
-            elif avoid and fm.kind not in (2, 3, 5, 6) and not fm.reveals_hidden:
+            # Map future move sets ONLY on tableau-to-tableau shuffles (pulling a card
+            # from Waste or advancing a foundation permanently changes the deck and breaks loops).
+            elif avoid and fm.kind == 0 and not fm.reveals_hidden:
                 if self._predicts_future_loop(child, avoid | {state.zhash}, max_plies=3):
                     imm_score -= 350.0
                     risk += 350.0
