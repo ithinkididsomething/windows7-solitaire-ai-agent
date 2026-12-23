@@ -22,7 +22,7 @@ import cv2
 import numpy as np
 
 from config.settings import BASE_DIR, TEMPLATES_DIR, PerceptionConfig
-from engine.card import CLUBS, DIAMONDS, HEARTS, RANK_SHORT, SPADES, SUIT_NAMES, Card
+from engine.card import CLUBS, DIAMONDS, HEARTS, SPADES, SUIT_NAMES, Card
 from perception.board_detection import Box
 
 ASSETS_DIR = BASE_DIR / "assets"
@@ -83,7 +83,7 @@ class RecognitionResult:
 
 
 class CardRecognizer:
-    """Hybrid multi-template + selective OCR playing card recognizer."""
+    """Hybrid multi-template + IoU + selective OCR playing card recognizer."""
 
     def __init__(
         self,
@@ -98,22 +98,50 @@ class CardRecognizer:
         self.enable_ocr = enable_ocr
         self._tesseract_bin = _find_tesseract() if enable_ocr else None
 
-        # Primary (real Windows 7 Solitaire) templates
-        self.rank_templates: dict[int, list[np.ndarray]] = {}
-        self.suit_templates: dict[int, list[np.ndarray]] = {}
+        # Primary (real Windows 7 Solitaire) templates: (gray_img, binary_bool)
+        self.rank_templates: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
+        self.suit_templates: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
         # Secondary (CC0 public-domain deck) fallback templates
-        self.fallback_rank_templates: dict[int, list[np.ndarray]] = {}
-        self.fallback_suit_templates: dict[int, list[np.ndarray]] = {}
-        # Partial top-half suit templates for overlapped tableau cards
-        self.suit_top_templates: dict[int, list[np.ndarray]] = {}
+        self.fallback_rank_templates: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
+        self.fallback_suit_templates: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
+        # Partial top-crop suit templates (multi-fraction, aspect-preserved) for overlapped tableau cards
+        self.suit_top_templates: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
+        # Pre-packed vectorized banks for ultra-fast dot-product correlation + IoU matching
+        self._vec_banks: dict[int, tuple[list[int], np.ndarray, np.ndarray]] = {}
         # Bounded crop-hash cache prevents endlessly re-running OCR/matching on unchanged images
         self._result_cache: dict[str, RecognitionResult] = {}
         self._max_cache_entries: int = 512
 
         self.load_templates()
 
-    def _load_bank(self, folder: Path, key_map: dict[str, int], size: tuple[int, int]) -> dict[int, list[np.ndarray]]:
-        bank: dict[int, list[np.ndarray]] = {}
+    def _pack_bank(
+        self,
+        bank: dict[int, list[tuple[np.ndarray, np.ndarray]]],
+    ) -> tuple[list[int], np.ndarray, np.ndarray]:
+        keys: list[int] = []
+        norm_rows: list[np.ndarray] = []
+        bin_rows: list[np.ndarray] = []
+        for k, items in bank.items():
+            for gray, bmask in items:
+                flat = gray.astype(np.float32).ravel()
+                centered = flat - float(flat.mean())
+                denom = float(np.linalg.norm(centered))
+                if denom < 1e-5:
+                    continue
+                keys.append(k)
+                norm_rows.append(centered / denom)
+                bin_rows.append(bmask.ravel())
+        if not keys:
+            return [], np.empty((0, 0), dtype=np.float32), np.empty((0, 0), dtype=bool)
+        return keys, np.vstack(norm_rows), np.vstack(bin_rows)
+
+    def _load_bank(
+        self,
+        folder: Path,
+        key_map: dict[str, int],
+        size: tuple[int, int],
+    ) -> dict[int, list[tuple[np.ndarray, np.ndarray]]]:
+        bank: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
         if not folder.exists():
             return bank
         for path in sorted(folder.glob("*.png")):
@@ -124,7 +152,7 @@ class CardRecognizer:
             if img is None:
                 continue
             img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
-            bank.setdefault(key_map[key_str], []).append(img)
+            bank.setdefault(key_map[key_str], []).append((img, img > 127))
         return bank
 
     def load_templates(self) -> None:
@@ -135,14 +163,33 @@ class CardRecognizer:
         self.fallback_rank_templates = self._load_bank(self.assets_dir / "rank_templates", RANK_DIR_MAP, NORM_RANK_SIZE)
         self.fallback_suit_templates = self._load_bank(self.assets_dir / "suit_templates", SUIT_DIR_MAP, NORM_SUIT_SIZE)
 
-        # Build top-half suit templates automatically from full suit templates
+        # Build multi-fraction, aspect-preserved top-crop suit templates for overlapped cards.
+        # Prefer primary Windows 7 suit pips exclusively so foreign card styles never collide.
         self.suit_top_templates.clear()
-        for src_bank in (self.suit_templates, self.fallback_suit_templates):
-            for s, tlist in src_bank.items():
-                for tmpl in tlist:
-                    half = tmpl[: tmpl.shape[0] // 2, :]
-                    half_resized = cv2.resize(half, NORM_SUIT_SIZE, interpolation=cv2.INTER_AREA)
-                    self.suit_top_templates.setdefault(s, []).append(half_resized)
+        cut_fracs = (0.44, 0.52, 0.60, 0.70, 0.82)
+        for s in (HEARTS, DIAMONDS, CLUBS, SPADES):
+            src_list = self.suit_templates.get(s) or self.fallback_suit_templates.get(s) or []
+            for tmpl, _ in src_list:
+                # Re-extract tight ink bounding box so cuts are relative to actual ink height
+                ys, xs = np.where(tmpl > 127)
+                if ys.size < 10:
+                    continue
+                tight = tmpl[int(ys.min()) : int(ys.max()) + 1, int(xs.min()) : int(xs.max()) + 1]
+                th = tight.shape[0]
+                for frac in cut_fracs:
+                    cut = max(4, int(round(th * frac)))
+                    part = self._crop_to_ink_padded(tight[:cut, :], NORM_SUIT_SIZE)
+                    if np.count_nonzero(part) >= 12:
+                        self.suit_top_templates.setdefault(s, []).append((part, part > 127))
+
+        # Pack vectorized lookup matrices keyed by id(bank)
+        self._vec_banks = {
+            id(self.rank_templates): self._pack_bank(self.rank_templates),
+            id(self.suit_templates): self._pack_bank(self.suit_templates),
+            id(self.fallback_rank_templates): self._pack_bank(self.fallback_rank_templates),
+            id(self.fallback_suit_templates): self._pack_bank(self.fallback_suit_templates),
+            id(self.suit_top_templates): self._pack_bank(self.suit_top_templates),
+        }
 
     @property
     def has_templates(self) -> bool:
@@ -162,13 +209,37 @@ class CardRecognizer:
         return float(np.mean(mask > 0)) > 0.58
 
     def is_face_down(self, crop_bgr: np.ndarray, full_card_height: int | None = None) -> bool:
+        """Distinguishes patterned card backs (including Stock) from face-up cards (including K/Q/J)."""
         if crop_bgr.size == 0:
             return True
         h, w = crop_bgr.shape[:2]
+        # Narrow overlapped tableau strips (~0.068 * card_h) are always face-down.
         if full_card_height and h < int(full_card_height * 0.13):
             return True
-        # Inspect the thin pure-white top margin above face-card artwork (avoids tree/castle pictures
-        # on K/Q/J cards being misclassified as patterned card backs).
+
+        # Check the top-left corner area FIRST: on ANY face-up card (even K/Q/J with rich artwork),
+        # the top-left corner (x: 4..18%, y: 4..20%) is a bright white surface with crisp red/black ink
+        # and almost NO blue card-back pattern pixels.
+        is_full_card = (full_card_height is None) or (h >= int(full_card_height * 0.65))
+        if is_full_card:
+            ix1, ix2 = max(0, int(w * 0.14)), min(w, max(2, int(w * 0.86)))
+            iy1, iy2 = max(0, int(h * 0.10)), min(h, max(2, int(h * 0.90)))
+            inner = crop_bgr[iy1:iy2, ix1:ix2]
+            if inner.size > 0:
+                ihsv = cv2.cvtColor(inner, cv2.COLOR_BGR2HSV)
+                # Classic Windows 7 Solitaire card back is dense patterned blue across the whole card.
+                blue_back = (ihsv[:, :, 0] >= 95) & (ihsv[:, :, 0] <= 135) & (ihsv[:, :, 1] >= 70)
+                if float(np.mean(blue_back)) > 0.30:
+                    # Extra guard: winter K♠/Q♠ scenes have some pale sky blue, so check bottom-right
+                    # corner too — a real card back has blue pattern in BOTH top-left and bottom-right.
+                    cx1, cx2 = max(0, int(w * 0.04)), min(w, max(2, int(w * 0.22)))
+                    cy1, cy2 = max(0, int(h * 0.04)), min(h, max(2, int(h * 0.22)))
+                    tl_hsv = cv2.cvtColor(crop_bgr[cy1:cy2, cx1:cx2], cv2.COLOR_BGR2HSV)
+                    tl_blue = (tl_hsv[:, :, 0] >= 95) & (tl_hsv[:, :, 0] <= 135) & (tl_hsv[:, :, 1] >= 65)
+                    if float(np.mean(tl_blue)) > 0.15:
+                        return True
+
+        # Check the top-left corner and upper white margin (ignoring green felt above top edge).
         x1 = max(0, int(w * 0.18))
         x2 = min(w, max(x1 + 2, int(w * 0.82)))
         y_top_end = min(h, max(10, int((full_card_height or h) * 0.14)))
@@ -176,27 +247,109 @@ class CardRecognizer:
         if header.size == 0:
             return True
         hsv = cv2.cvtColor(header, cv2.COLOR_BGR2HSV)
-        # Ignore any green felt margin above the card's actual top edge
         non_felt = ~((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] >= 35) & (hsv[:, :, 2] >= 30))
         if np.count_nonzero(non_felt) < 12:
-            # Expand scan slightly downward if top edge sat in green felt margin
             y_top_end2 = min(h, max(12, int((full_card_height or h) * 0.24)))
             header = crop_bgr[:y_top_end2, x1:x2]
             hsv = cv2.cvtColor(header, cv2.COLOR_BGR2HSV)
             non_felt = ~((hsv[:, :, 0] >= 35) & (hsv[:, :, 0] <= 95) & (hsv[:, :, 1] >= 35) & (hsv[:, :, 2] >= 30))
             if np.count_nonzero(non_felt) < 12:
                 return True
-        nf_sat = hsv[:, :, 1][non_felt]
-        nf_val = hsv[:, :, 2][non_felt]
-        # Card backs are heavily blue-saturated; white card headers have high value & low saturation
-        white_ratio = float(np.mean((nf_sat < 55) & (nf_val > 195)))
+        nf_h = hsv[:, :, 0][non_felt]
+        nf_s = hsv[:, :, 1][non_felt]
+        nf_v = hsv[:, :, 2][non_felt]
+        blue_hdr = float(np.mean((nf_h >= 95) & (nf_h <= 135) & (nf_s >= 65)))
+        if blue_hdr > 0.22:
+            # Winter court cards (e.g. K♠) have pale blue sky in the center artwork header,
+            # while their top-left corner index stays crisp white. Real card backs are blue there too.
+            cx1, cx2 = max(0, int(w * 0.04)), min(w, max(2, int(w * 0.22)))
+            cy1, cy2 = max(0, int(h * 0.04)), min(h, max(2, int(h * 0.22)))
+            tl_crop = crop_bgr[cy1:cy2, cx1:cx2]
+            if tl_crop.size > 0:
+                tl_hsv = cv2.cvtColor(tl_crop, cv2.COLOR_BGR2HSV)
+                tl_blue = float(
+                    np.mean((tl_hsv[:, :, 0] >= 95) & (tl_hsv[:, :, 0] <= 135) & (tl_hsv[:, :, 1] >= 65))
+                )
+                if tl_blue > 0.10 or blue_hdr > 0.42:
+                    return True
+            elif blue_hdr > 0.42:
+                return True
+        white_ratio = float(np.mean((nf_s < 55) & (nf_v > 195)))
         if white_ratio > 0.35:
             return False
-        return float(np.mean(nf_sat)) > self.config.face_down_sat_threshold
+        return float(np.mean(nf_s)) > self.config.face_down_sat_threshold
 
     def _ink_mask(self, roi_bgr: np.ndarray) -> np.ndarray:
+        """Crisp binary ink mask capturing both red and black card corner glyphs."""
         min_ch = np.min(roi_bgr, axis=2)
         return (min_ch < 165).astype(np.uint8) * 255
+
+    def _clean_corner_mask(self, mask: np.ndarray) -> np.ndarray:
+        """Removes J/Q/K portrait frame lines, card borders, and right-edge center-pip specks.
+
+        Every vertical border stripe or isolated component hugging the far-right edge
+        of the corner crop is discarded so rank and suit templates stay pure.
+        """
+        mh, mw = mask.shape[:2]
+        if mh < 4 or mw < 4:
+            return mask
+        # Zero out the outermost 1-2px top/left card border edge if it forms a long thin line
+        out = mask.copy()
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(out, connectivity=8)
+        if num_labels <= 1:
+            return out
+
+        for lbl in range(1, num_labels):
+            x = int(stats[lbl, cv2.CC_STAT_LEFT])
+            y = int(stats[lbl, cv2.CC_STAT_TOP])
+            cw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+            ch = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+            area = int(stats[lbl, cv2.CC_STAT_AREA])
+            touches_right = (x + cw) >= (mw - 1)
+            touches_left = x <= 0
+            # Remove tiny noise specks
+            if area < 6:
+                out[labels == lbl] = 0
+                continue
+            # Remove thin vertical border/frame lines (e.g. J/Q/K portrait box edge)
+            if cw <= max(3, int(mw * 0.14)) and ch >= int(mh * 0.45) and (touches_right or touches_left):
+                out[labels == lbl] = 0
+                continue
+            # Remove disconnected slivers intruding from the center pip / artwork on the far right
+            if touches_right and x >= int(mw * 0.78) and cw <= int(mw * 0.24):
+                out[labels == lbl] = 0
+                continue
+            # Remove thin horizontal outer card border lines at the very top or bottom
+            if ch <= max(3, int(mh * 0.08)) and cw >= int(mw * 0.55) and (y <= 2 or (y + ch) >= mh - 1):
+                out[labels == lbl] = 0
+                continue
+        return out
+
+    def _clean_single_glyph(self, mask: np.ndarray) -> np.ndarray:
+        """Removes stray disconnected slivers inside an isolated rank or suit band."""
+        mh, mw = mask.shape[:2]
+        if mh < 3 or mw < 3:
+            return mask
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        if num_labels <= 2:
+            return mask
+        out = mask.copy()
+        max_area = max(int(stats[lbl, cv2.CC_STAT_AREA]) for lbl in range(1, num_labels))
+        for lbl in range(1, num_labels):
+            x = int(stats[lbl, cv2.CC_STAT_LEFT])
+            cw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+            ch = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+            area = int(stats[lbl, cv2.CC_STAT_AREA])
+            touches_right = (x + cw) >= (mw - 1)
+            # Keep the two digits of '10' (both large, neither a right-edge border sliver),
+            # but drop tiny specks and thin frame fragments touching the right border.
+            if area < max(6, int(max_area * 0.12)):
+                out[labels == lbl] = 0
+            elif touches_right and x >= int(mw * 0.76) and cw <= max(4, int(mw * 0.18)):
+                out[labels == lbl] = 0
+            elif touches_right and cw <= 3 and ch >= int(mh * 0.6):
+                out[labels == lbl] = 0
+        return out
 
     def _crop_to_ink_padded(self, mask: np.ndarray, out_size: tuple[int, int]) -> np.ndarray:
         """Tightly crops binary ink mask, preserves aspect ratio via centered padding, and resizes."""
@@ -224,25 +377,38 @@ class CardRecognizer:
         full_card_height: int | None = None,
         visible_height: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray, bool]:
-        """Extracts normalized (rank_glyph, suit_glyph, is_partial_suit).
-
-        Uses vertical ink-projection to separate the rank band and suit band cleanly,
-        eliminating brittle percentage offsets across full and overlapped cards.
-        """
+        """Extracts clean, border-free normalized (rank_glyph, suit_glyph, is_partial_suit)."""
         h, w = card_bgr.shape[:2]
         ref_h = full_card_height if full_card_height and full_card_height > 0 else h
         vis_h = min(h, visible_height) if visible_height and visible_height > 0 else h
 
         # Align vertically to the card's white interior top edge.
-        top_scan = card_bgr[: min(vis_h, max(12, int(ref_h * 0.10))), int(w * 0.10) : max(int(w * 0.10) + 2, int(w * 0.50))]
+        top_scan = card_bgr[
+            : min(vis_h, max(12, int(ref_h * 0.12))),
+            int(w * 0.12) : max(int(w * 0.12) + 2, int(w * 0.50)),
+        ]
         y_off = 0
         if top_scan.size > 0:
             white_rows = np.where(np.mean(np.min(top_scan, axis=2) > 210, axis=1) > 0.70)[0]
             if white_rows.size > 0:
                 y_off = int(white_rows[0])
 
-        x1 = max(0, int(w * 0.02))
-        x2 = min(w, max(x1 + 4, int(w * 0.22)))
+        # Align horizontally to the card's white interior left edge (skips felt or dark border
+        # even if the box is shifted slightly left on sparse/empty-column boards).
+        x_off = 0
+        left_scan_x2 = min(w, max(8, int(w * 0.20)))
+        left_scan_y1 = min(vis_h - 1, y_off + 2)
+        left_scan_y2 = min(vis_h, max(left_scan_y1 + 6, y_off + int(ref_h * 0.22)))
+        left_scan = card_bgr[left_scan_y1:left_scan_y2, :left_scan_x2]
+        if left_scan.size > 0:
+            white_cols = np.where(np.mean(np.min(left_scan, axis=2) > 200, axis=0) > 0.65)[0]
+            if white_cols.size > 0:
+                x_off = int(white_cols[0])
+
+        # Stay strictly left of the J/Q/K artwork frame (~0.20*w) and center pips.
+        # Note: '10' in Win7 Solitaire fits comfortably inside x_off + 0.015..0.195 * w.
+        x1 = max(0, x_off + int(w * 0.012))
+        x2 = min(w, max(x1 + 6, x_off + int(w * 0.192)))
         scan_y2 = min(vis_h, max(y_off + 12, y_off + int(ref_h * 0.30)))
         corner = card_bgr[y_off:scan_y2, x1:x2]
         if corner.size == 0:
@@ -250,7 +416,7 @@ class CardRecognizer:
             empty_s = np.zeros((NORM_SUIT_SIZE[1], NORM_SUIT_SIZE[0]), dtype=np.uint8)
             return empty, empty_s, False
 
-        corner_mask = self._ink_mask(corner)
+        corner_mask = self._clean_corner_mask(self._ink_mask(corner))
         # Split into contiguous vertical ink bands (Rank = first tall band, Suit = second band)
         row_counts = np.sum(corner_mask > 0, axis=1)
         bands: list[tuple[int, int]] = []
@@ -270,15 +436,19 @@ class CardRecognizer:
         if len(bands) >= 2:
             r_y1, r_y2 = bands[0]
             s_y1, s_y2 = bands[1]
-            rank_mask = corner_mask[r_y1:r_y2, :]
-            suit_mask = corner_mask[s_y1:s_y2, :]
-            # If the suit band runs straight into the bottom edge of an overlapped strip, mark partial.
-            is_partial_suit = (vis_h < int(ref_h * 0.35)) and (s_y2 >= corner_mask.shape[0] - 2)
+            rank_mask = self._clean_single_glyph(corner_mask[r_y1:r_y2, :])
+            suit_mask = self._clean_single_glyph(corner_mask[s_y1:s_y2, :])
+            # Measure actual suit height relative to expected full suit height (~0.105 * ref_h)
+            suit_h = s_y2 - s_y1
+            expected_suit_h = max(8, int(ref_h * 0.095))
+            is_partial_suit = (vis_h < int(ref_h * 0.35)) and (
+                s_y2 >= corner_mask.shape[0] - 3 or suit_h < int(expected_suit_h * 0.80)
+            )
         else:
             # Fallback to proportional split if bands touch or only one is visible
-            split_y = min(corner_mask.shape[0] - 2, max(4, int(ref_h * 0.145)))
-            rank_mask = corner_mask[:split_y, :]
-            suit_mask = corner_mask[split_y:, :]
+            split_y = min(corner_mask.shape[0] - 2, max(4, int(ref_h * 0.135)))
+            rank_mask = self._clean_single_glyph(corner_mask[:split_y, :])
+            suit_mask = self._clean_single_glyph(corner_mask[split_y:, :])
             is_partial_suit = vis_h < int(ref_h * 0.30)
 
         return (
@@ -290,11 +460,16 @@ class CardRecognizer:
     def detect_ink_colour(self, card_bgr: np.ndarray, full_card_height: int | None = None) -> int:
         h, w = card_bgr.shape[:2]
         ref_h = full_card_height if full_card_height and full_card_height > 0 else h
-        roi = card_bgr[int(ref_h * 0.02) : min(h, max(2, int(ref_h * 0.24))), int(w * 0.02) : min(w, max(2, int(w * 0.23)))]
+        roi = card_bgr[
+            int(ref_h * 0.02) : min(h, max(2, int(ref_h * 0.24))),
+            int(w * 0.025) : min(w, max(2, int(w * 0.195))),
+        ]
         if roi.size == 0:
             return -1
         b, g, r = cv2.split(roi)
-        red_px = int(np.count_nonzero((r > 135) & (r.astype(int) - g.astype(int) > 45) & (r.astype(int) - b.astype(int) > 45)))
+        red_px = int(
+            np.count_nonzero((r > 135) & (r.astype(int) - g.astype(int) > 45) & (r.astype(int) - b.astype(int) > 45))
+        )
         dark_px = int(np.count_nonzero((r < 85) & (g < 85) & (b < 85)))
         if red_px > dark_px and red_px > 6:
             return 0
@@ -305,19 +480,52 @@ class CardRecognizer:
     def _match_bank(
         self,
         glyph: np.ndarray,
-        bank: dict[int, list[np.ndarray]],
+        bank: dict[int, list[tuple[np.ndarray, np.ndarray]]],
         allowed_keys: tuple[int, ...] | None = None,
     ) -> tuple[int, float]:
-        if np.count_nonzero(glyph) < 8:
+        if np.count_nonzero(glyph) < 8 or not bank:
             return -1, 0.0
+        packed = self._vec_banks.get(id(bank))
+        if packed is not None:
+            keys, norm_mat, bin_mat = packed
+            if not keys:
+                return -1, 0.0
+            flat = glyph.astype(np.float32).ravel()
+            centered = flat - float(flat.mean())
+            denom = float(np.linalg.norm(centered))
+            if denom < 1e-5:
+                return -1, 0.0
+            g_norm = centered / denom
+            g_bin = (glyph > 127).ravel()
+            corrs = norm_mat @ g_norm
+            inter = np.count_nonzero(bin_mat & g_bin, axis=1)
+            union = np.count_nonzero(bin_mat | g_bin, axis=1)
+            ious = np.divide(inter, union, out=np.zeros_like(corrs), where=union > 0)
+            scores = 0.65 * np.maximum(0.0, corrs) + 0.35 * ious
+            if allowed_keys is not None:
+                best_key = -1
+                best_score = -1.0
+                for idx, k in enumerate(keys):
+                    if k in allowed_keys and scores[idx] > best_score:
+                        best_score = float(scores[idx])
+                        best_key = k
+                return best_key, max(0.0, best_score)
+            best_idx = int(np.argmax(scores))
+            return keys[best_idx], max(0.0, float(scores[best_idx]))
+
+        g_bin = glyph > 127
         best_key = -1
         best_score = -1.0
         for key, templates in bank.items():
             if allowed_keys is not None and key not in allowed_keys:
                 continue
-            for tmpl in templates:
+            for tmpl, t_bin in templates:
                 res = cv2.matchTemplate(glyph, tmpl, cv2.TM_CCOEFF_NORMED)
-                score = float(np.max(res))
+                corr = float(np.max(res))
+                inter = int(np.count_nonzero(g_bin & t_bin))
+                union = int(np.count_nonzero(g_bin | t_bin))
+                iou = (inter / union) if union > 0 else 0.0
+                score = 0.65 * max(0.0, corr) + 0.35 * iou
                 if score > best_score:
                     best_score = score
                     best_key = key
@@ -327,10 +535,10 @@ class CardRecognizer:
         """Runs Tesseract OCR on an upscaled binary rank glyph (single-character mode)."""
         if not self._tesseract_bin or np.count_nonzero(rank_glyph) < 8:
             return -1
-        # Invert so dark text sits on clean white padded background (Tesseract preferred).
         inv = 255 - rank_glyph
         padded = cv2.copyMakeBorder(inv, 14, 14, 14, 14, cv2.BORDER_CONSTANT, value=255)
         upscaled = cv2.resize(padded, (0, 0), fx=2.5, fy=2.5, interpolation=cv2.INTER_CUBIC)
+        tmp_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
                 tmp_path = Path(tf.name)
@@ -347,7 +555,6 @@ class CardRecognizer:
                 text=True,
                 timeout=1.5,
             )
-            tmp_path.unlink(missing_ok=True)
             txt = proc.stdout.strip().upper().replace(" ", "")
             if txt in OCR_CONFUSION_MAP:
                 return OCR_CONFUSION_MAP[txt]
@@ -355,6 +562,9 @@ class CardRecognizer:
                 return 10
         except Exception:
             pass
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
         return -1
 
     def recognize_card(
@@ -416,9 +626,9 @@ class CardRecognizer:
             rank, r_conf = fb_rank, fb_r_conf
             method_parts = ["cc0_fallback"]
 
-        # Selective OCR when template match is uncertain (< 0.88)
+        # Selective OCR when template match is uncertain (< 0.85)
         ocr_r = -1
-        if run_ocr_if_uncertain and self.enable_ocr and r_conf < 0.88:
+        if run_ocr_if_uncertain and self.enable_ocr and r_conf < 0.85:
             ocr_r = self.ocr_rank(rank_glyph)
             if ocr_r > 0:
                 method_parts.append("ocr")
@@ -427,23 +637,19 @@ class CardRecognizer:
                 elif r_conf < 0.65:
                     rank = ocr_r
                     r_conf = 0.78
-                elif {ocr_r, rank} <= {3, 5, 6, 8, 9} and r_conf < 0.85:
-                    # Template silhouettes for 3/5/6/8/9 frequently collide; trust clean OCR.
+                elif {ocr_r, rank} <= {3, 5, 6, 8, 9} and r_conf < 0.83:
                     rank = ocr_r
-                    r_conf = 0.82
+                    r_conf = 0.80
                 else:
-                    # Disagreement lowers confidence explicitly
                     r_conf = max(0.0, r_conf - 0.18)
 
         # Suit matching constrained by detected ink colour (never guessed from colour alone!)
         allowed_suits = (HEARTS, DIAMONDS) if colour == 0 else (CLUBS, SPADES) if colour == 1 else None
-        suit_bank = self.suit_top_templates if is_partial_suit else self.suit_templates
-        suit, s_conf = self._match_bank(suit_glyph, suit_bank, allowed_keys=allowed_suits)
+        suit, s_conf = self._match_bank(suit_glyph, self.suit_templates, allowed_keys=allowed_suits)
         if is_partial_suit:
-            # Many overlapped Win7 cards expose ~75-90% of the suit pip; compare full templates too.
-            full_suit, full_s_conf = self._match_bank(suit_glyph, self.suit_templates, allowed_keys=allowed_suits)
-            if full_s_conf > s_conf:
-                suit, s_conf = full_suit, full_s_conf
+            top_suit, top_s_conf = self._match_bank(suit_glyph, self.suit_top_templates, allowed_keys=allowed_suits)
+            if top_s_conf > s_conf:
+                suit, s_conf = top_suit, top_s_conf
         else:
             fb_suit, fb_s_conf = self._match_bank(suit_glyph, self.fallback_suit_templates, allowed_keys=allowed_suits)
             if fb_s_conf > s_conf + 0.08:
@@ -452,37 +658,23 @@ class CardRecognizer:
         overall = min(r_conf, s_conf) if (rank > 0 and suit >= 0) else 0.0
         threshold = self.config.card_match_threshold
         if is_partial_suit:
-            # Slightly relaxed suit threshold for overlapped top-half pips
-            ok = rank > 0 and suit >= 0 and r_conf >= threshold and s_conf >= 0.60
+            ok = rank > 0 and suit >= 0 and r_conf >= threshold and s_conf >= 0.62
         else:
             ok = rank > 0 and suit >= 0 and overall >= threshold
 
-        if not ok:
-            res = RecognitionResult(
-                card=Card.unknown(face_up=True),
-                confidence=overall,
-                is_empty=False,
-                rank_confidence=r_conf,
-                suit_confidence=s_conf,
-                colour=colour,
-                ocr_rank=ocr_r,
-                template_rank=rank,
-                recognition_method="+".join(method_parts),
-                status="unknown_visible",
-            )
-        else:
-            res = RecognitionResult(
-                card=Card(suit=suit, rank=rank, face_up=True),
-                confidence=overall,
-                is_empty=False,
-                rank_confidence=r_conf,
-                suit_confidence=s_conf,
-                colour=colour,
-                ocr_rank=ocr_r,
-                template_rank=rank,
-                recognition_method="+".join(method_parts),
-                status="recognized",
-            )
+        status = "recognized" if ok else "unknown_visible"
+        res = RecognitionResult(
+            card=Card(suit=suit, rank=rank, face_up=True) if ok else Card.unknown(face_up=True),
+            confidence=overall,
+            is_empty=False,
+            rank_confidence=r_conf,
+            suit_confidence=s_conf,
+            colour=colour,
+            ocr_rank=ocr_r,
+            template_rank=rank,
+            recognition_method="+".join(method_parts),
+            status=status,
+        )
         if len(self._result_cache) < self._max_cache_entries:
             self._result_cache[cache_key] = res
         return res
@@ -496,7 +688,7 @@ class CardRecognizer:
         sample_index: int | None = None,
         save_suit: bool = True,
     ) -> None:
-        """Saves aspect-ratio-preserving rank/suit templates without overwriting samples."""
+        """Saves clean, border-free rank/suit templates without overwriting samples."""
         rank_glyph, suit_glyph, is_partial = self.extract_corner_crops(
             card_bgr,
             full_card_height=full_card_height,
@@ -507,8 +699,8 @@ class CardRecognizer:
         ranks_dir.mkdir(parents=True, exist_ok=True)
         suits_dir.mkdir(parents=True, exist_ok=True)
         suffix = f"_{sample_index}" if sample_index is not None else ""
-        if np.count_nonzero(rank_glyph) >= 8:
+        if np.count_nonzero(rank_glyph) >= 20:
             cv2.imwrite(str(ranks_dir / f"{rank_label.upper()}{suffix}.png"), rank_glyph)
-        if save_suit and not is_partial and np.count_nonzero(suit_glyph) >= 8:
+        if save_suit and not is_partial and np.count_nonzero(suit_glyph) >= 20:
             cv2.imwrite(str(suits_dir / f"{suit_label.upper()}{suffix}.png"), suit_glyph)
         self.load_templates()

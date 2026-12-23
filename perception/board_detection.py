@@ -110,22 +110,25 @@ def _find_card_bands(
 
     col_non_felt = 255 - felt_hsv_mask[y1:y2, x1:x2]
     row_fill = np.mean(col_non_felt > 0, axis=1)
-    active_rows = np.where(row_fill > 0.38)[0]
+    # Use a low threshold (0.14) when tracking the contiguous column body:
+    # green-meadow court cards (e.g. J♦, K♥) drop row_fill to ~0.35 inside their artwork,
+    # whereas true empty green felt between column and status bar drops to ~0.00.
+    active_rows = np.where(row_fill > 0.14)[0]
     if active_rows.size < max(10, int(card_height * 0.25)):
         return []
 
-    # Take the FIRST contiguous non-felt block (allowing tiny <=6px gaps for rounded corners/borders).
+    # Take the FIRST contiguous non-felt block (allowing tiny <=8px gaps for rounded corners/borders).
     # Never jump across empty green felt to the bottom status bar!
     start_r = int(active_rows[0])
     end_r = start_r
     gap = 0
     for r in range(start_r + 1, len(row_fill)):
-        if row_fill[r] > 0.38:
+        if row_fill[r] > 0.14:
             end_r = r
             gap = 0
         else:
             gap += 1
-            if gap > 6:
+            if gap > 8:
                 break
 
     if end_r - start_r < max(10, int(card_height * 0.25)):
@@ -243,6 +246,59 @@ def _detect_columns_from_mask(
     return spans, top_y, card_h
 
 
+def _snap_box_x(
+    box: Box,
+    non_felt: np.ndarray,
+    board: Box,
+    expected_w: int,
+    expected_h: int,
+) -> Box | None:
+    """Snaps a card box horizontally to its actual contiguous non-felt card edges."""
+    h, w = non_felt.shape[:2]
+    pad = max(12, int(expected_w * 0.22))
+    sx1 = max(board.x, box.x - pad)
+    sx2 = min(board.x2, box.x2 + pad)
+    sy1 = max(0, box.y + max(4, int(expected_h * 0.08)))
+    sy2 = min(h, box.y + max(16, int(expected_h * 0.85)))
+    if sx2 <= sx1 or sy2 <= sy1:
+        return None
+    strip = non_felt[sy1:sy2, sx1:sx2]
+    col_fill = np.mean(strip > 0, axis=0)
+    active = col_fill > 0.55
+    # Find the contiguous run containing (or closest to) box.cx
+    target = box.cx - sx1
+    runs: list[tuple[int, int]] = []
+    in_r = False
+    rs = 0
+    for i, v in enumerate(active):
+        if v and not in_r:
+            in_r = True
+            rs = i
+        elif not v and in_r:
+            in_r = False
+            runs.append((rs, i))
+    if in_r:
+        runs.append((rs, len(active)))
+    if not runs:
+        return None
+    # Prefer a run that encloses target and matches expected card width.
+    min_w = int(expected_w * 0.78)
+    max_w = int(expected_w * 1.22)
+    best: tuple[int, int] | None = None
+    best_dist = 10**9
+    for r1, r2 in runs:
+        rw = r2 - r1
+        if not (min_w <= rw <= max_w):
+            continue
+        dist = 0 if r1 <= target <= r2 else min(abs(target - r1), abs(target - r2))
+        if dist < best_dist:
+            best_dist = dist
+            best = (r1, r2)
+    if best is None:
+        return None
+    return Box(sx1 + best[0], box.y, best[1] - best[0], box.h)
+
+
 def detect_board(image_bgr: np.ndarray, config: PerceptionConfig | None = None) -> DetectedBoard:
     """Detects the full Klondike board layout from a Solitaire client screenshot."""
     cfg = config or PerceptionConfig()
@@ -277,6 +333,26 @@ def detect_board(image_bgr: np.ndarray, config: PerceptionConfig | None = None) 
         tab_y = board.y + int(round(board.h * 0.300))
         col_xs = [start_x + int(round(i * col_step)) for i in range(7)]
 
+        # Snap occupied top/tableau slots to their real card edges so empty columns never cause drift.
+        snapped_widths: list[int] = []
+        snapped_col_xs: dict[int, int] = {}
+        # Check foundations (cols 3..6) and stock (col 0) and tableau (cols 0..6)
+        probe_list: list[tuple[int, Box]] = [(0, Box(col_xs[0], top_y, card_w, card_h))]
+        for i in range(4):
+            probe_list.append((3 + i, Box(col_xs[3 + i], top_y, card_w, card_h)))
+        for i in range(7):
+            probe_list.append((i, Box(col_xs[i], tab_y, card_w, card_h)))
+        for col_idx, probe in probe_list:
+            snapped = _snap_box_x(probe, non_felt, board, card_w, card_h)
+            if snapped is not None:
+                snapped_widths.append(snapped.w)
+                snapped_col_xs.setdefault(col_idx, snapped.x)
+        if snapped_widths:
+            card_w = int(np.median(snapped_widths))
+            card_h = max(card_h, int(round(card_w * 1.38)))
+        for col_idx, sx in snapped_col_xs.items():
+            col_xs[col_idx] = sx
+
     tab_h = max(card_h, board.y2 - tab_y - int(board.h * 0.02))
 
     stock_box = Box(col_xs[0], top_y, card_w, card_h)
@@ -304,9 +380,20 @@ def detect_board(image_bgr: np.ndarray, config: PerceptionConfig | None = None) 
     draw_hint = None
     if active_cols.size > 0:
         waste_right_x = col_xs[1] + int(active_cols[-1])
+        # Snap right edge cleanly out to the card's non-felt outer border (avoids 2-5px inset)
+        nf_slice = non_felt[top_y + 10 : top_y + max(12, card_h - 10), waste_right_x : waste_check_x2]
+        if nf_slice.size > 0:
+            nf_cols = np.mean(nf_slice > 0, axis=0)
+            for off, val in enumerate(nf_cols):
+                if val > 0.55:
+                    waste_right_x = min(waste_check_x2, waste_right_x + 1)
+                else:
+                    break
         waste_span_w = waste_right_x - col_xs[1]
         if waste_span_w > int(card_w * 1.15):
             draw_hint = 3
+            waste_box = Box(max(col_xs[1], waste_right_x - card_w), top_y, card_w, card_h)
+        elif waste_span_w > int(card_w * 0.70):
             waste_box = Box(max(col_xs[1], waste_right_x - card_w), top_y, card_w, card_h)
 
     return DetectedBoard(

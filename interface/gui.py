@@ -28,6 +28,7 @@ from perception.screen_capture import (
     has_child_dialog,
     inspect_desktop,
     is_focus_on_allowed_window,
+    is_green_felt_board,
     is_win_key_pressed,
     set_window_exclude_from_capture,
 )
@@ -108,6 +109,7 @@ class SolitaireAgentGUI:
 
         self.var_algo = tk.StringVar(value=self.config.solver.default_algorithm)
         self.var_draw = tk.IntVar(value=1)
+        self._latched_draw_mode: int | None = None
         self.var_status = tk.StringVar(value="Ready — Inspecting desktop")
 
         self._metric_vars: dict[str, tk.StringVar] = {}
@@ -233,6 +235,7 @@ class SolitaireAgentGUI:
             width=4,
             font=("Segoe UI", 9),
         )
+        draw_cb.bind("<<ComboboxSelected>>", lambda _e: setattr(self, "_latched_draw_mode", self.var_draw.get()))
         draw_cb.pack(side="left")
 
         # Responsive main split using PanedWindow so maximizing scales cleanly
@@ -508,9 +511,12 @@ class SolitaireAgentGUI:
                 img,
                 origin_x=win.client_rect.left,
                 origin_y=win.client_rect.top,
-                draw_mode=self.var_draw.get(),
+                draw_mode=self._latched_draw_mode or self.var_draw.get(),
                 previous_state=self._last_state,
             )
+            if recon.board.draw_mode_hint == 3:
+                self._latched_draw_mode = 3
+                self.root.after(0, lambda: self.var_draw.set(3))
             self._last_recon = recon
             self._last_state = recon.state
             self._show_bgr_image(img, recon)
@@ -621,6 +627,7 @@ class SolitaireAgentGUI:
                     bring_window_to_front(win0, maximize=True)
                     time.sleep(0.25)
                 consecutive_replans = 0
+                occluded_streak = 0
                 moves_done = 0
                 cached_img: np.ndarray | None = None
                 cached_recon: ReconstructionResult | None = None
@@ -665,14 +672,27 @@ class SolitaireAgentGUI:
                     else:
                         # Solitaire is already brought to front; disable slow PrintWindow fallback during autoplay.
                         before_img = capture_window(win, allow_printwindow_fallback=False)
+                        if not is_green_felt_board(before_img):
+                            occluded_streak += 1
+                            if occluded_streak >= 6:
+                                self._log("STOPPED: Solitaire board remained occluded by another window.")
+                                self._set_status("Stopped: board occluded", "#78350f", "#fde68a")
+                                break
+                            self._log("Solitaire temporarily occluded — pausing without clicking…")
+                            time.sleep(0.30)
+                            continue
+                        occluded_streak = 0
                         recon = self.reconstructor.reconstruct(
                             before_img,
                             origin_x=win.client_rect.left,
                             origin_y=win.client_rect.top,
-                            draw_mode=self.var_draw.get(),
+                            draw_mode=self._latched_draw_mode or self.var_draw.get(),
                             previous_state=self._last_state,
                             fast_mode=True,
                         )
+                        if recon.board.draw_mode_hint == 3:
+                            self._latched_draw_mode = 3
+                            self.root.after(0, lambda: self.var_draw.set(3))
                     self._last_recon = recon
                     self._last_state = recon.state
                     self._show_bgr_image(before_img, recon)

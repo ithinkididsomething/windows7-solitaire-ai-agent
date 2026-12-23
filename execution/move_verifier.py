@@ -57,9 +57,18 @@ def verify_move(
             f"Stock empty mismatch: expected empty={len(expected.stock)==0}, observed empty={len(observed.stock)==0}"
         )
     if (len(observed.waste) == 0) != (len(expected.waste) == 0):
-        mismatches.append(
-            f"Waste empty mismatch: expected empty={len(expected.waste)==0}, observed empty={len(observed.waste)==0}"
+        # In Draw-3 (or multi-card Waste), playing the top waste card reveals the card underneath,
+        # so observed.waste stays non-empty even when our 1-card expected waste became empty.
+        allow_waste_underneath = (
+            len(expected.waste) == 0
+            and len(observed.waste) > 0
+            and screen_changed
+            and observed.foundation_count >= expected.foundation_count
         )
+        if not allow_waste_underneath:
+            mismatches.append(
+                f"Waste empty mismatch: expected empty={len(expected.waste)==0}, observed empty={len(observed.waste)==0}"
+            )
 
     # Check tableau column lengths and top known cards
     for i in range(7):

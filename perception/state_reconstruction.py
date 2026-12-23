@@ -90,6 +90,7 @@ class StateReconstructor:
             stock_cards = tuple(Card.unknown(face_up=False) for _ in range(max(1, prev_len)))
 
         # Waste: allow selective OCR even in fast_mode because only 1 card changes here on draws.
+        seen_ids: dict[int, float] = {}
         waste_res = self.recognizer.recognize_card(
             image_bgr, board.waste_box, full_card_height=board.card_height, run_ocr_if_uncertain=True
         )
@@ -100,11 +101,12 @@ class StateReconstructor:
             confidences.append(waste_res.confidence)
             if waste_res.card.is_unknown:
                 warnings.append("Waste top card could not be confidently recognized (marked UNKNOWN).")
+            else:
+                seen_ids[waste_res.card.card_id] = waste_res.confidence
             waste_cards = (waste_res.card,)
 
         # Foundations
         foundations: list[tuple[Card, ...]] = []
-        seen_ids: dict[int, float] = {}
         for i, fbox in enumerate(board.foundation_boxes):
             fres = self.recognizer.recognize_card(
                 image_bgr, fbox, full_card_height=board.card_height, run_ocr_if_uncertain=use_ocr

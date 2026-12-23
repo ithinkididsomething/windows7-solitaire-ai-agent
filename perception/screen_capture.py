@@ -8,12 +8,23 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
+import threading
 
 import cv2
 import mss
 import numpy as np
 
 from config.settings import PerceptionConfig
+
+_MSS_LOCAL = threading.local()
+
+
+def _get_mss() -> mss.mss:
+    sct = getattr(_MSS_LOCAL, "sct", None)
+    if sct is None:
+        sct = mss.mss()
+        _MSS_LOCAL.sct = sct
+    return sct
 
 
 def enable_dpi_awareness() -> None:
@@ -251,10 +262,10 @@ def inspect_desktop(config: PerceptionConfig | None = None) -> InspectionReport:
 def capture_rect(rect: Rect) -> np.ndarray:
     """Captures a screen region as a BGR OpenCV numpy array."""
     enable_dpi_awareness()
-    with mss.mss() as sct:
-        shot = sct.grab(rect.as_mss_monitor)
-        img = np.array(shot, dtype=np.uint8)
-        return cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    sct = _get_mss()
+    shot = sct.grab(rect.as_mss_monitor)
+    img = np.array(shot, dtype=np.uint8)
+    return cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
 
 
 def is_green_felt_board(image_bgr: np.ndarray, min_ratio: float = 0.32) -> bool:
@@ -410,3 +421,47 @@ def images_diff_ratio(img_a: np.ndarray, img_b: np.ndarray, threshold: int = 18)
     gray = cv2.cvtColor(diff, cv2.COLOR_BGR2GRAY)
     changed = np.count_nonzero(gray > threshold)
     return float(changed) / float(gray.size)
+
+
+def wait_until_rect_settled(
+    rect: Rect,
+    before_img: np.ndarray | None = None,
+    initial_wait: float = 0.18,
+    max_wait: float = 0.95,
+    poll_interval: float = 0.045,
+    diff_threshold: float = 0.0008,
+    pixel_threshold: int = 10,
+) -> float:
+    """Waits (bounded) until pixels inside `rect` stop animating between consecutive grabs.
+
+    Eliminates mid-animation captures (e.g., Windows 7 Solitaire's ~440ms Draw-3 3D flip)
+    without wasting time once the card settles flat. Returns elapsed seconds.
+    """
+    import time
+
+    t0 = time.perf_counter()
+    if initial_wait > 0:
+        time.sleep(initial_wait)
+    try:
+        prev = capture_rect(rect)
+    except Exception:
+        return time.perf_counter() - t0
+    stable_ticks = 0
+    while (time.perf_counter() - t0) < max_wait:
+        time.sleep(poll_interval)
+        try:
+            cur = capture_rect(rect)
+        except Exception:
+            break
+        d_prev = images_diff_ratio(prev, cur, threshold=pixel_threshold)
+        prev = cur
+        if d_prev <= diff_threshold:
+            # Ensure we saw either a change from before_img OR two calm consecutive ticks
+            if before_img is None or images_diff_ratio(before_img, cur, threshold=pixel_threshold) > diff_threshold:
+                return time.perf_counter() - t0
+            stable_ticks += 1
+            if stable_ticks >= 2:
+                return time.perf_counter() - t0
+        else:
+            stable_ticks = 0
+    return time.perf_counter() - t0

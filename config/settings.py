@@ -43,7 +43,12 @@ class SolverConfig:
 class ExecutionConfig:
     default_mode: ExecutionMode = "analyse"
     animation_wait_seconds: float = 0.16
-    stock_click_wait_seconds: float = 0.30
+    stock_click_wait_seconds: float = 0.48
+    wait_for_settle: bool = True
+    stock_settle_max_seconds: float = 0.95
+    drag_settle_max_seconds: float = 0.55
+    settle_poll_interval_seconds: float = 0.045
+    settle_diff_threshold: float = 0.0008
     drag_duration_seconds: float = 0.07
     drag_steps: int = 6
     click_hold_seconds: float = 0.02
