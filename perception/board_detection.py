@@ -185,11 +185,48 @@ def _find_card_bands(
         first_fu_y = top_y + first_fu_off
         card_tops.append(first_fu_y)
 
-        # Face-up cards below first_fu_y
-        fu_span = max(0, (bottom_y - card_height) - first_fu_y)
-        n_extra_fu = int(round(fu_span / fu_step)) if fu_span > int(fu_step * 0.45) else 0
-        for k in range(1, n_extra_fu + 1):
-            card_tops.append(first_fu_y + int(round(k * fu_step)))
+        # Face-up cards below first_fu_y.
+        # Windows 7 Solitaire compresses the vertical step when a column grows tall
+        # (e.g. 68px -> 65px on an 11-card run). Detect actual flat card-top border lines
+        # so tall stacks never drift off by half a card.
+        fu_edges: list[int] = []
+        gray_col = cv2.cvtColor(image_bgr[:, x1:x2], cv2.COLOR_BGR2GRAY)
+        mid_x1 = int((x2 - x1) * 0.25)
+        mid_x2 = max(mid_x1 + 8, int((x2 - x1) * 0.88))
+        mid = gray_col[:, mid_x1:mid_x2]
+        if mid.size > 0:
+            row_mean = np.mean(mid, axis=1)
+            row_std = np.std(mid, axis=1)
+            y_scan = first_fu_y + max(18, int(card_height * 0.14))
+            y_scan_end = min(h - 6, bottom_y - int(card_height * 0.80))
+            min_step = max(18, int(card_height * 0.14))
+            while y_scan < y_scan_end:
+                below = float(np.mean(row_mean[y_scan + 2 : y_scan + 5]))
+                below_std = float(np.mean(row_std[y_scan + 2 : y_scan + 5]))
+                if below > 228.0 and below_std < 18.0 and (below - float(row_mean[y_scan])) > 20.0 and float(row_std[y_scan]) < 35.0:
+                    best_y = y_scan
+                    best_s = below - float(row_mean[y_scan])
+                    for k in range(1, 8):
+                        yy = y_scan + k
+                        if yy + 5 >= len(row_mean):
+                            break
+                        b2 = float(np.mean(row_mean[yy + 2 : yy + 5]))
+                        bs2 = float(np.mean(row_std[yy + 2 : yy + 5]))
+                        s2 = b2 - float(row_mean[yy])
+                        if b2 > 228.0 and bs2 < 18.0 and s2 > best_s and float(row_std[yy]) < 35.0:
+                            best_y, best_s = yy, s2
+                    fu_edges.append(best_y)
+                    y_scan = best_y + min_step
+                else:
+                    y_scan += 1
+
+        if fu_edges:
+            card_tops.extend(fu_edges)
+        else:
+            fu_span = max(0, (bottom_y - card_height) - first_fu_y)
+            n_extra_fu = int(round(fu_span / fu_step)) if fu_span > int(fu_step * 0.45) else 0
+            for k in range(1, n_extra_fu + 1):
+                card_tops.append(first_fu_y + int(round(k * fu_step)))
 
     boxes: list[Box] = []
     for i, cy_top in enumerate(card_tops):
