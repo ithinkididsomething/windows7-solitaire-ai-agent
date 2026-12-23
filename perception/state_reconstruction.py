@@ -134,8 +134,10 @@ class StateReconstructor:
         for ci, cboxes in enumerate(board.tableau_cards):
             col_cards: list[Card] = []
             for ri, cbox in enumerate(cboxes):
+                # Allow selective OCR on top tableau cards too (only runs if template conf < 0.88).
+                is_top_card = ri == len(cboxes) - 1
                 res = self.recognizer.recognize_card(
-                    image_bgr, cbox, full_card_height=board.card_height, run_ocr_if_uncertain=use_ocr
+                    image_bgr, cbox, full_card_height=board.card_height, run_ocr_if_uncertain=(use_ocr or is_top_card)
                 )
                 if res.is_empty:
                     continue
