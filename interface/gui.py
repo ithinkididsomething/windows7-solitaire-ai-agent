@@ -25,6 +25,7 @@ from perception.screen_capture import (
     capture_window,
     enable_dpi_awareness,
     find_solitaire_window,
+    has_child_dialog,
     inspect_desktop,
     set_window_exclude_from_capture,
 )
@@ -612,6 +613,10 @@ class SolitaireAgentGUI:
                     if win is None or win.is_minimized:
                         self._log("Solitaire window lost. Stopping.")
                         break
+                    if has_child_dialog(win.pid):
+                        self._log("WINDOWS 7 SOLITAIRE DIALOG DETECTED (e.g. No more useful moves). Stopping.")
+                        self._set_status("Win7 dialog — stopped", "#78350f", "#fde68a")
+                        break
 
                     if cached_img is not None and cached_recon is not None:
                         before_img = cached_img
@@ -655,9 +660,8 @@ class SolitaireAgentGUI:
 
                     loop_reason = self.memory.should_stop_for_loop(decision.state_id)
                     if loop_reason is not None:
-                        self._log(f"DRAW LOOP — STOPPING AUTOPLAY: {loop_reason}")
-                        self._set_status("Stopped: draw loop", "#7f1d1d", "#fecaca")
-                        break
+                        # Log the cycle warning but keep playing until Win7 pops up its dialog (or user stops).
+                        self._log(f"  [LOOP INFO] {loop_reason} — continuing until Win7 dialog.")
 
                     if insight.newly_revealed:
                         self._log(f"  NEWLY REVEALED: {', '.join(insight.newly_revealed)}")
@@ -679,9 +683,8 @@ class SolitaireAgentGUI:
                             self._log(f"  LOOP BREAKER ({sim_reason}) -> #{alt.rank}: {alt.move_str}")
                             chosen_cand = alt
                         elif chosen_cand.move.kind in (5, 6):
-                            self._log(f"  DRAW LOOP — no non-looping move left ({sim_reason}). Stopping.")
-                            self._set_status("Stopped: draw loop", "#7f1d1d", "#fecaca")
-                            break
+                            # Keep playing draws until Win7 Solitaire pops up its native dialog.
+                            pass
 
                     from engine.fast_state import fast_move_to_move, from_game_state
                     move = fast_move_to_move(from_game_state(recon.state), chosen_cand.move)
