@@ -121,8 +121,34 @@ def test_template_bank_covers_all_13_ranks_and_4_suits():
     assert set(rec.suit_top_templates.keys()) == {HEARTS, DIAMONDS, CLUBS, SPADES}
 
 
+def test_loads_all_52_card_reference_assets():
+    rec = CardRecognizer(enable_ocr=False)
+    assert rec.loaded_card_reference_count == 52
+    assert set(rec.card_references.keys()) == set(range(52))
+
+
+def test_black_partial_suit_bias_separates_club_and_spade():
+    rec = CardRecognizer(enable_ocr=False)
+    # Build synthetic concave 3-lobe club top (narrow neck, wide shoulders)
+    club = np.zeros((28, 28), dtype=np.uint8)
+    club[2:12, 8:20] = 255    # top lobe (w=12)
+    club[12:17, 10:18] = 255  # pinched neck (w=8, neck=0.67)
+    club[17:26, 2:26] = 255   # wide side lobes (w=24, jump=3.0)
+    cb, sb = rec._black_partial_suit_bias(club)
+    assert cb > 0 and sb == 0.0
+
+    # Build synthetic convex spade dome (monotonically widening)
+    spade = np.zeros((28, 28), dtype=np.uint8)
+    for y in range(2, 26):
+        hw = 2 + (y - 2) // 2
+        spade[y, 14 - hw : 14 + hw] = 255
+    cb2, sb2 = rec._black_partial_suit_bias(spade)
+    assert sb2 > 0 and cb2 == 0.0
+
+
 def test_real_captured_boards_zero_warnings_if_present():
     caps = [
+        Path("captures/queen_bug_now.png"),
         Path("captures/audit_now.png"),
         Path("captures/live2_mismatch_13.png"),
         Path("captures/latest.png"),
@@ -138,3 +164,7 @@ def test_real_captured_boards_zero_warnings_if_present():
         res = recon.reconstruct(img, draw_mode=3, fast_mode=True)
         assert res.warnings == [], f"{p.name}: {res.warnings}"
         assert res.avg_confidence >= 0.90
+        if p.name == "queen_bug_now.png":
+            assert res.state.tableau[0][0].ascii_str() == "KC"
+            assert res.state.tableau[3][3].ascii_str() == "QC"
+            assert res.state.tableau[6][1].ascii_str() == "KS"

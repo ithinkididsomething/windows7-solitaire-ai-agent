@@ -44,6 +44,12 @@ OCR_CONFUSION_MAP = {
     "K": 13, "H": 13,
 }
 
+RANK_NAME_TO_INT = {
+    "ace": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7,
+    "8": 8, "9": 9, "10": 10, "jack": 11, "queen": 12, "king": 13,
+}
+SUIT_NAME_TO_INT = {"hearts": HEARTS, "diamonds": DIAMONDS, "clubs": CLUBS, "spades": SPADES}
+
 DEFAULT_TESSERACT = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
 
 
@@ -104,6 +110,11 @@ class CardRecognizer:
         # Secondary (CC0 public-domain deck) fallback templates
         self.fallback_rank_templates: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
         self.fallback_suit_templates: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
+        # All 52 individual card assets loaded from assets/card_references/<suit>/<rank>_of_<suit>.png
+        # Mapped by card_id = suit * 13 + rank - 1 -> (rank_glyph, suit_glyph, full_thumb_gray)
+        self.card_references: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self.card_ref_rank_bank: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
+        self.card_ref_suit_bank: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
         # Partial top-crop suit templates (multi-fraction, aspect-preserved) for overlapped tableau cards
         self.suit_top_templates: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
         # Pre-packed vectorized banks for ultra-fast dot-product correlation + IoU matching
@@ -155,18 +166,71 @@ class CardRecognizer:
             bank.setdefault(key_map[key_str], []).append((img, img > 127))
         return bank
 
+    def _read_card_bgr_white_bg(self, path: Path) -> np.ndarray | None:
+        """Reads a card reference PNG (compositing alpha transparency over solid white)."""
+        img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+        if img is None:
+            return None
+        if img.ndim == 2:
+            return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        if img.shape[2] == 4:
+            alpha = img[:, :, 3:4].astype(np.float32) / 255.0
+            bgr = img[:, :, :3].astype(np.float32)
+            comp = bgr * alpha + 255.0 * (1.0 - alpha)
+            return comp.astype(np.uint8)
+        return img[:, :, :3]
+
+    def _load_card_references(self) -> None:
+        """Loads all 52 individual card reference images from assets/card_references/."""
+        self.card_references.clear()
+        self.card_ref_rank_bank.clear()
+        self.card_ref_suit_bank.clear()
+        refs_root = self.assets_dir / "card_references"
+        if not refs_root.exists():
+            return
+        for suit_name, suit_id in SUIT_NAME_TO_INT.items():
+            suit_dir = refs_root / suit_name
+            if not suit_dir.exists():
+                continue
+            for rank_name, rank_val in RANK_NAME_TO_INT.items():
+                card_path = suit_dir / f"{rank_name}_of_{suit_name}.png"
+                if not card_path.exists():
+                    continue
+                bgr = self._read_card_bgr_white_bg(card_path)
+                if bgr is None or bgr.size == 0:
+                    continue
+                rg, sg, _ = self.extract_corner_crops(bgr, full_card_height=bgr.shape[0], visible_height=bgr.shape[0])
+                thumb = cv2.cvtColor(cv2.resize(bgr, (32, 46), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+                card_id = suit_id * 13 + rank_val - 1
+                self.card_references[card_id] = (rg, sg, thumb)
+                if np.count_nonzero(rg) >= 16:
+                    self.card_ref_rank_bank.setdefault(rank_val, []).append((rg, rg > 127))
+                if np.count_nonzero(sg) >= 16:
+                    self.card_ref_suit_bank.setdefault(suit_id, []).append((sg, sg > 127))
+
+    @property
+    def loaded_card_reference_count(self) -> int:
+        return len(self.card_references)
+
     def load_templates(self) -> None:
-        """Loads primary Windows 7 templates and secondary CC0 reference fallback templates."""
+        """Loads primary Windows 7 templates, all 52 card reference assets, and fallback banks."""
         self._result_cache.clear()
         self.rank_templates = self._load_bank(self.templates_dir / "ranks", RANK_DIR_MAP, NORM_RANK_SIZE)
         self.suit_templates = self._load_bank(self.templates_dir / "suits", SUIT_DIR_MAP, NORM_SUIT_SIZE)
         self.fallback_rank_templates = self._load_bank(self.assets_dir / "rank_templates", RANK_DIR_MAP, NORM_RANK_SIZE)
         self.fallback_suit_templates = self._load_bank(self.assets_dir / "suit_templates", SUIT_DIR_MAP, NORM_SUIT_SIZE)
+        self._load_card_references()
+
+        # Merge extracted 52-card corner references into the secondary fallback banks
+        for r, items in self.card_ref_rank_bank.items():
+            self.fallback_rank_templates.setdefault(r, []).extend(items)
+        for s, items in self.card_ref_suit_bank.items():
+            self.fallback_suit_templates.setdefault(s, []).extend(items)
 
         # Build multi-fraction, aspect-preserved top-crop suit templates for overlapped cards.
         # Prefer primary Windows 7 suit pips exclusively so foreign card styles never collide.
         self.suit_top_templates.clear()
-        cut_fracs = (0.44, 0.52, 0.60, 0.70, 0.82)
+        cut_fracs = (0.38, 0.44, 0.52, 0.60, 0.70, 0.82)
         for s in (HEARTS, DIAMONDS, CLUBS, SPADES):
             src_list = self.suit_templates.get(s) or self.fallback_suit_templates.get(s) or []
             for tmpl, _ in src_list:
@@ -280,9 +344,39 @@ class CardRecognizer:
         return float(np.mean(nf_s)) > self.config.face_down_sat_threshold
 
     def _ink_mask(self, roi_bgr: np.ndarray) -> np.ndarray:
-        """Crisp binary ink mask capturing both red and black card corner glyphs."""
+        """Crisp binary ink mask capturing red/black glyphs while rejecting gray card-border shadows.
+
+        Overlapping Windows 7 Solitaire cards cast a mid-gray rounded top-left border shadow
+        (RGB ~135-165) right across the bottom of the covered suit pip. Thresholding at <130
+        strips that shadow tail cleanly so Clubs (3-lobe) and Spades (convex dome) stay pure.
+        """
         min_ch = np.min(roi_bgr, axis=2)
-        return (min_ch < 165).astype(np.uint8) * 255
+        return (min_ch < 130).astype(np.uint8) * 255
+
+    def _black_partial_suit_bias(self, suit_glyph: np.ndarray) -> tuple[float, float]:
+        """Topological neck/waist check separating overlapped Clubs (concave) from Spades (convex).
+
+        Returns (club_bonus, spade_bonus) in [0.0, 0.06].
+        """
+        rws = [int(np.count_nonzero(row > 127)) for row in suit_glyph]
+        rws = [w for w in rws if w > 0]
+        if len(rws) < 8:
+            return 0.0, 0.0
+        peak_end = max(2, int(len(rws) * 0.58))
+        peak_i = int(np.argmax(rws[:peak_end]))
+        peak_w = rws[peak_i]
+        after = rws[peak_i:]
+        if peak_w < 4 or len(after) < 3:
+            return 0.0, 0.0
+        valley = min(after[: max(1, len(after) - 2)])
+        bot_max = max(rws[len(rws) // 2 :])
+        neck = valley / float(peak_w)
+        jump = bot_max / float(max(1, valley))
+        if neck <= 0.78 and jump >= 2.2:
+            return 0.06, 0.0
+        if neck >= 0.94 and jump <= 1.8:
+            return 0.0, 0.06
+        return 0.0, 0.0
 
     def _clean_corner_mask(self, mask: np.ndarray) -> np.ndarray:
         """Removes J/Q/K portrait frame lines, card borders, and right-edge center-pip specks.
@@ -647,9 +741,21 @@ class CardRecognizer:
         allowed_suits = (HEARTS, DIAMONDS) if colour == 0 else (CLUBS, SPADES) if colour == 1 else None
         suit, s_conf = self._match_bank(suit_glyph, self.suit_templates, allowed_keys=allowed_suits)
         if is_partial_suit:
-            top_suit, top_s_conf = self._match_bank(suit_glyph, self.suit_top_templates, allowed_keys=allowed_suits)
-            if top_s_conf > s_conf:
-                suit, s_conf = top_suit, top_s_conf
+            if colour == 1:
+                c_bias, s_bias = self._black_partial_suit_bias(suit_glyph)
+                _, c_top = self._match_bank(suit_glyph, self.suit_top_templates, allowed_keys=(CLUBS,))
+                _, s_top = self._match_bank(suit_glyph, self.suit_top_templates, allowed_keys=(SPADES,))
+                c_score = c_top + c_bias
+                s_score = s_top + s_bias
+                if max(c_score, s_score) > s_conf:
+                    if c_score >= s_score:
+                        suit, s_conf = CLUBS, min(0.99, c_score)
+                    else:
+                        suit, s_conf = SPADES, min(0.99, s_score)
+            else:
+                top_suit, top_s_conf = self._match_bank(suit_glyph, self.suit_top_templates, allowed_keys=allowed_suits)
+                if top_s_conf > s_conf:
+                    suit, s_conf = top_suit, top_s_conf
         else:
             fb_suit, fb_s_conf = self._match_bank(suit_glyph, self.fallback_suit_templates, allowed_keys=allowed_suits)
             if fb_s_conf > s_conf + 0.08:
