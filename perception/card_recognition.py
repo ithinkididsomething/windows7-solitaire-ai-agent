@@ -426,7 +426,11 @@ class CardRecognizer:
                     r_conf = min(0.99, r_conf + 0.14)
                 elif r_conf < 0.65:
                     rank = ocr_r
-                    r_conf = 0.76
+                    r_conf = 0.78
+                elif {ocr_r, rank} <= {3, 5, 6, 8, 9} and r_conf < 0.85:
+                    # Template silhouettes for 3/5/6/8/9 frequently collide; trust clean OCR.
+                    rank = ocr_r
+                    r_conf = 0.82
                 else:
                     # Disagreement lowers confidence explicitly
                     r_conf = max(0.0, r_conf - 0.18)
