@@ -33,6 +33,8 @@ from perception.screen_capture import (
     set_window_exclude_from_capture,
 )
 from perception.state_reconstruction import ReconstructionResult, StateReconstructor
+from decision_engine.strategic_planner import StrategicPlanner
+from memory.database import MemoryDB
 from solver.analytics import GameAnalytics, StateInsight
 from solver.anytime_engine import AnytimeEngine, DecisionResult, LatencyBudget
 from solver.loop_control import LoopController
@@ -95,6 +97,8 @@ class SolitaireAgentGUI:
         self.executor = ActionExecutor(config=self.config.execution)
         self.analytics = GameAnalytics()
         self.memory = SessionMemory()
+        self.memory_db = MemoryDB()
+        self.strategic_planner = StrategicPlanner(memory_db=self.memory_db, time_budget_ms=55.0)
         self.loop_ctrl = LoopController()
 
         self._stop_event = threading.Event()
@@ -327,6 +331,8 @@ class SolitaireAgentGUI:
             ("explored", "States Explored"),
             ("time", "Decision Time"),
             ("guaranteed", "Draws No Prog"),
+            ("memory_games", "Memory (G / Pat)"),
+            ("model_ver", "Active Model"),
         ]
         for idx, (key, label) in enumerate(metric_defs):
             r, c = divmod(idx, 2)
@@ -423,6 +429,12 @@ class SolitaireAgentGUI:
                 self._metric_vars["explored"].set(f"{decision.search_states:,}")
                 self._metric_vars["time"].set(f"{decision.decision_time_ms:.1f}ms")
                 self._metric_vars["guaranteed"].set(str(self.memory.draws_since_progress))
+            try:
+                ms = self.memory_db.stats_summary()
+                self._metric_vars["memory_games"].set(f"{ms['games_recorded']} / {ms['patterns_learned']}")
+                self._metric_vars["model_ver"].set(str(ms["active_model_version"])[:14])
+            except Exception:
+                pass
 
             self.moves_list.delete(0, "end")
             cands = decision.ranked_moves if decision else []
@@ -612,6 +624,16 @@ class SolitaireAgentGUI:
             try:
                 self.memory.reset()
                 self.loop_ctrl.reset()
+                self.strategic_planner.reset_game()
+                self.strategic_planner.load_active_model()
+                gui_game_id: str | None = None
+                gui_init_hidden = 0
+                gui_experiences: list[dict] = []
+                gui_patterns: list[tuple[str, str]] = []
+                gui_term_status = "INCOMPLETE"
+                gui_term_reason = "Stopped by user"
+                gui_won = False
+                gui_errors = 0
                 visited_zhashes: set[int] = set()
                 played_move_sigs: set[tuple[int, int, int, int]] = set()
                 self._log("=== Autoplay started (fast template mode + anti-ping-pong + loop guard) ===")
@@ -698,9 +720,26 @@ class SolitaireAgentGUI:
                     self._show_bgr_image(before_img, recon)
 
                     if recon.state.is_won:
+                        gui_won = True
+                        gui_term_status = "WON"
+                        gui_term_reason = "All 4 foundations complete."
                         self._log("GAME WON!")
                         self._set_status("Game won!", "#064e3b", "#a7f3d0")
                         break
+
+                    if gui_game_id is None:
+                        from engine.fast_state import from_game_state as _fgs
+                        _fs0 = _fgs(recon.state)
+                        gui_init_hidden = _fs0.hidden_tableau_count
+                        try:
+                            gui_game_id = self.memory_db.start_game(
+                                source="real_gui",
+                                draw_mode=recon.state.draw_mode,
+                                model_version=self.strategic_planner.model_version,
+                                initial_state_hash=f"{_fs0.zhash:016x}",
+                            )
+                        except Exception:
+                            gui_game_id = None
 
                     legal = generate_legal_moves(recon.state, allow_foundation_rollback=self.config.solver.allow_foundation_rollback)
                     insight = self.analytics.record(recon.state)
@@ -799,14 +838,40 @@ class SolitaireAgentGUI:
                         cm = chosen_cand.move
                         if cm.kind not in (5, 6):
                             played_move_sigs.add((cm.kind, cm.src, cm.dst, cm.card_id))
+                        if gui_game_id is not None:
+                            try:
+                                from engine.fast_state import from_game_state as _fgs
+                                from learning.features import ACTION_TYPE_NAMES, extract_action_features, extract_state_features, pattern_signature
+                                _fs_cur = _fgs(recon.state)
+                                gui_patterns.append((pattern_signature(_fs_cur, cm), ACTION_TYPE_NAMES.get(cm.kind, "OTHER")))
+                                self.memory_db.record_decision(
+                                    game_id=gui_game_id,
+                                    decision_number=moves_done,
+                                    state_hash=decision.state_id,
+                                    state_features=[float(x) for x in extract_state_features(_fs_cur).tolist()],
+                                    legal_moves=len(legal),
+                                    ranked_candidates=[c.to_dict() for c in decision.ranked_moves[:5]],
+                                    selected_action=move.describe(),
+                                    action_value=float(chosen_cand.score),
+                                    estimated_win_probability=float(max(0.0, min(1.0, chosen_cand.confidence))),
+                                    search_depth=decision.search_depth,
+                                    nodes_explored=decision.search_states,
+                                    decision_latency_ms=decision.decision_time_ms,
+                                    actual_result="VERIFIED",
+                                )
+                            except Exception:
+                                pass
                         self._last_state = after_recon.state
                         # Reuse the already-captured & reconstructed post-move state next turn!
                         cached_img = after_img
                         cached_recon = after_recon
                     else:
                         consecutive_replans += 1
+                        gui_errors += 1
                         self._last_state = None
                         if consecutive_replans >= self.config.execution.max_consecutive_replans:
+                            gui_term_status = "AUTOMATION_ERROR"
+                            gui_term_reason = "Exceeded verification mismatch limit."
                             self._log("Too many consecutive mismatches. Stopping safely.")
                             self._set_status("Stopped: mismatch limit", "#7f1d1d", "#fecaca")
                             break
@@ -817,6 +882,27 @@ class SolitaireAgentGUI:
                 self._log(f"AUTOPLAY ERROR: {type(exc).__name__}: {exc}")
                 self._set_status("Stopped: error", "#7f1d1d", "#fecaca")
             finally:
+                if gui_game_id is not None and self._last_state is not None:
+                    try:
+                        from engine.fast_state import from_game_state as _fgs
+                        _fend = _fgs(self._last_state)
+                        self.memory_db.finish_game(
+                            game_id=gui_game_id,
+                            source="real_gui",
+                            game_status=gui_term_status,
+                            outcome=1 if gui_won else 0,
+                            total_moves=moves_done,
+                            foundation_final=self._last_state.foundation_count,
+                            hidden_revealed=max(0, gui_init_hidden - _fend.hidden_tableau_count),
+                            final_state_hash=f"{_fend.zhash:016x}",
+                            termination_reason=gui_term_reason,
+                            model_version=self.strategic_planner.model_version,
+                            execution_errors=gui_errors,
+                            experiences=gui_experiences,
+                            patterns=gui_patterns,
+                        )
+                    except Exception:
+                        pass
                 def _restore_btns() -> None:
                     try:
                         self.btn_autoplay.configure(state="normal")

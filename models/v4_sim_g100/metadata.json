@@ -1,0 +1,8 @@
+{
+  "version": "v4_sim_g100",
+  "training_games": 100,
+  "val_loss_value": 0.61672,
+  "val_loss_policy": 0.91628,
+  "weight_blend": 0.35,
+  "saved_at": 1798025536.182763
+}

@@ -174,18 +174,21 @@ def immediate_move_score(
 
     if k == MV_T2F:
         safe = cid >= 0 and is_safe_foundation_fast(cid, state.foundations)
-        base = 140.0 if safe else 98.0
-        risk = 0.0 if safe else w.risk_unsafe_foundation
+        rank = CARD_RANK[cid] if cid >= 0 else 0
+        # Delaying unsafe higher-rank promotions preserves crucial tableau landing spots.
+        base = 142.0 if (safe or rank <= 2) else 76.0
+        risk = 0.0 if (safe or rank <= 2) else w.risk_unsafe_foundation
         if move.reveals_hidden:
-            return base + w.info_gain_reveal + 25.0, "Advances foundation and reveals hidden card", risk
-        reason = "Safe foundation advancement" if safe else "Advances foundation (check tableau need)"
+            return base + w.info_gain_reveal + 30.0, "Advances foundation and reveals hidden card", risk
+        reason = "Safe foundation advancement" if (safe or rank <= 2) else "Unsafe foundation advance (may block tableau)"
         return base - risk, reason, risk
 
     if k == MV_W2F:
         safe = cid >= 0 and is_safe_foundation_fast(cid, state.foundations)
-        base = 136.0 if safe else 94.0
-        risk = 0.0 if safe else w.risk_unsafe_foundation
-        reason = "Safe waste-to-foundation advance" if safe else "Advances waste card to foundation"
+        rank = CARD_RANK[cid] if cid >= 0 else 0
+        base = 138.0 if (safe or rank <= 2) else 72.0
+        risk = 0.0 if (safe or rank <= 2) else w.risk_unsafe_foundation
+        reason = "Safe waste-to-foundation advance" if (safe or rank <= 2) else "Unsafe waste-to-foundation (check tableau need)"
         return base - risk, reason, risk
 
     if k == MV_T2T:
@@ -194,13 +197,22 @@ def immediate_move_score(
         dst_empty = len(dst) == 0
         if move.reveals_hidden:
             hidden_in_src = sum(1 for c in src if not code_is_face_up(c))
-            return 130.0 + hidden_in_src * 6.0, "Reveals hidden card and improves mobility", 0.0
+            return 134.0 + hidden_in_src * 8.0, "Reveals hidden card and improves mobility", 0.0
         if dst_empty and cid >= 0 and CARD_RANK[cid] == 13:
             if move.card_idx > 0:
-                return 85.0, "Moves King sequence to open column to free cards underneath", 0.0
+                from decision_engine.strategic_evaluator import evaluate_king_choice
+                k_bonus = evaluate_king_choice(state, cid) * 0.45
+                return 85.0 + k_bonus, "Moves King sequence to open column to free cards underneath", 0.0
             return -55.0, "Redundant King transfer between empty columns", 45.0
         if move.card_idx == 0:
-            return 72.0, "Creates an empty tableau column", 0.0
+            has_waiting_king = any(
+                (col and code_is_known_up(col[i]) and CARD_RANK[col[i]] == 13 and i > 0)
+                for col in state.tableau
+                for i in range(len(col))
+            ) or (bool(state.waste) and code_is_known_up(state.waste[-1]) and CARD_RANK[state.waste[-1]] == 13)
+            return (92.0 if has_waiting_king else 58.0), (
+                "Creates useful empty column for waiting King" if has_waiting_king else "Creates empty tableau column"
+            ), 0.0
 
         # Evaluate "waiting / setup" value: does moving this card/run unlock Waste,
         # unblock a foundation card, or build a longer alternating row?

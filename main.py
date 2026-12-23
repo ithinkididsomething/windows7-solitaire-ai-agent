@@ -23,6 +23,7 @@ from execution.move_verifier import verify_move
 from interface.dashboard import DashboardSnapshot, render_dashboard
 from perception.screen_capture import capture_window, find_solitaire_window, inspect_desktop
 from perception.state_reconstruction import StateReconstructor
+from memory.database import MemoryDB
 from solver.analytics import GameAnalytics
 from solver.planner import Planner
 from solver.search import benchmark_algorithms
@@ -182,7 +183,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "mode",
         nargs="?",
         default="analyse",
-        choices=["inspect", "analyse", "step", "autoplay", "simulate", "gui"],
+        choices=["inspect", "analyse", "step", "autoplay", "simulate", "gui", "train-sim", "train-gui", "evaluate", "memory-stats"],
         help="Operating mode (default: analyse)",
     )
     parser.add_argument(
@@ -193,6 +194,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--draw", type=int, default=1, choices=[1, 3], help="Draw mode (1 or 3)")
     parser.add_argument("--seed", type=int, default=42, help="Seed for simulate mode")
+    parser.add_argument("--games", type=int, default=100, help="Number of games for train-sim/train-gui")
+    parser.add_argument("--batch-size", type=int, default=20, help="Incremental training batch size")
+    parser.add_argument("--eval-deals", type=int, default=40, help="Held-out deals for evaluation")
+    parser.add_argument("--confirm-active-desktop", action="store_true", help="Required safety flag for train-gui")
     parser.add_argument("--max-states", type=int, default=15000, help="Max explored states per search")
     parser.add_argument("--max-time", type=float, default=5.0, help="Max search time in seconds")
     parser.add_argument("--save-debug", action="store_true", help="Save debug capture images")
@@ -214,6 +219,45 @@ def main(argv: list[str] | None = None) -> int:
         return run_inspect(config)
     if args.mode == "simulate":
         return run_simulate(config, seed=args.seed, draw_mode=args.draw)
+    if args.mode == "memory-stats":
+        import json
+        db = MemoryDB()
+        print(json.dumps(db.stats_summary(), indent=2))
+        db.close()
+        return 0
+    if args.mode == "train-sim":
+        import json
+        from training.simulator import run_incremental_training
+        db = MemoryDB()
+        rep = run_incremental_training(
+            db, total_games=args.games, batch_size=args.batch_size, draw_mode=args.draw, eval_deals=args.eval_deals
+        )
+        print(json.dumps(rep, indent=2))
+        db.close()
+        return 0
+    if args.mode == "train-gui":
+        import json
+        from training.gui_trainer import run_real_gui_training
+        db = MemoryDB()
+        rep = run_real_gui_training(
+            db, num_games=args.games, draw_mode=args.draw, confirm_active_desktop=args.confirm_active_desktop, config=config
+        )
+        print(json.dumps(rep, indent=2))
+        db.close()
+        return 0
+    if args.mode == "evaluate":
+        from decision_engine.strategic_planner import StrategicPlanner
+        from training.evaluator import evaluate_baseline_algo, evaluate_policy_on_deals
+        db = MemoryDB()
+        seeds = list(range(90000, 90000 + args.eval_deals))
+        for algo in ("greedy", "beam", "nested_rollout"):
+            print(evaluate_baseline_algo(algo, seeds, draw_mode=args.draw).summary())
+        print(evaluate_policy_on_deals("uct_v0_heuristic", seeds, draw_mode=args.draw, model_bundle=None).summary())
+        planner = StrategicPlanner(memory_db=db)
+        if planner.model_bundle is not None:
+            print(evaluate_policy_on_deals(planner.model_version, seeds, draw_mode=args.draw, model_bundle=planner.model_bundle, memory_db=db).summary())
+        db.close()
+        return 0
     return run_agent(config, mode=args.mode, algorithm=args.algorithm, draw_mode=args.draw)
 
 

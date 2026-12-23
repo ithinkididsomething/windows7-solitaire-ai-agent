@@ -302,18 +302,18 @@ def generate_fast_moves(state: FastState, allow_foundation_rollback: bool = True
         if not col:
             continue
         code = col[-1]
-        if not code_is_known_up(code):
+        if not (0 <= code < 52):
             continue
         suit = CARD_SUIT[code]
         rank = CARD_RANK[code]
         if rank == found[suit] + 1:
-            reveals = len(col) >= 2 and not code_is_face_up(col[-2])
+            reveals = len(col) >= 2 and not (col[-2] < 52 or col[-2] == 128)
             moves.append(FastMove(MV_T2F, i, suit, len(col) - 1, 1, code, reveals))
 
     # 2. Waste -> Foundation
     if state.waste:
         wcode = state.waste[-1]
-        if code_is_known_up(wcode):
+        if 0 <= wcode < 52:
             suit = CARD_SUIT[wcode]
             rank = CARD_RANK[wcode]
             if rank == found[suit] + 1:
@@ -325,31 +325,25 @@ def generate_fast_moves(state: FastState, allow_foundation_rollback: bool = True
         if not src:
             continue
         slen = len(src)
-        first_up = slen
-        for k in range(slen - 1, -1, -1):
-            if not code_is_known_up(src[k]):
-                break
-            first_up = k
-        if first_up == slen:
+        # Single reverse pass finds the longest valid alternating descending face-up tail.
+        run_start = slen - 1
+        top_c = src[run_start]
+        if not (0 <= top_c < 52):
             continue
+        for k in range(slen - 2, -1, -1):
+            cu = src[k]
+            if not (0 <= cu < 52):
+                break
+            cl = src[k + 1]
+            if CARD_RANK[cl] + 1 != CARD_RANK[cu] or CARD_COLOUR[cl] == CARD_COLOUR[cu]:
+                break
+            run_start = k
 
-        # Pre-check consecutive valid run starting points (bottom-to-top)
-        for ci in range(first_up, slen):
-            # Verify src[ci:] is a valid descending alternating sequence
-            valid_seq = True
-            for j in range(ci, slen - 1):
-                cu = src[j]
-                cl = src[j + 1]
-                if CARD_RANK[cl] + 1 != CARD_RANK[cu] or CARD_COLOUR[cl] == CARD_COLOUR[cu]:
-                    valid_seq = False
-                    break
-            if not valid_seq:
-                continue
-
+        for ci in range(run_start, slen):
             mcode = src[ci]
             mrank = CARD_RANK[mcode]
             mcol = CARD_COLOUR[mcode]
-            reveals = ci > 0 and not code_is_face_up(src[ci - 1])
+            reveals = ci > 0 and not (src[ci - 1] < 52 or src[ci - 1] == 128)
             is_king_base = mrank == 13 and ci == 0
 
             for di in range(7):
@@ -361,13 +355,13 @@ def generate_fast_moves(state: FastState, allow_foundation_rollback: bool = True
                         moves.append(FastMove(MV_T2T, si, di, ci, slen - ci, mcode, reveals))
                 else:
                     tcode = dst[-1]
-                    if code_is_known_up(tcode) and mrank + 1 == CARD_RANK[tcode] and mcol != CARD_COLOUR[tcode]:
+                    if 0 <= tcode < 52 and mrank + 1 == CARD_RANK[tcode] and mcol != CARD_COLOUR[tcode]:
                         moves.append(FastMove(MV_T2T, si, di, ci, slen - ci, mcode, reveals))
 
     # 4. Waste -> Tableau
     if state.waste:
         wcode = state.waste[-1]
-        if code_is_known_up(wcode):
+        if 0 <= wcode < 52:
             wrank = CARD_RANK[wcode]
             wcol = CARD_COLOUR[wcode]
             for di in range(7):
@@ -377,7 +371,7 @@ def generate_fast_moves(state: FastState, allow_foundation_rollback: bool = True
                         moves.append(FastMove(MV_W2T, 0, di, len(state.waste) - 1, 1, wcode, False))
                 else:
                     tcode = dst[-1]
-                    if code_is_known_up(tcode) and wrank + 1 == CARD_RANK[tcode] and wcol != CARD_COLOUR[tcode]:
+                    if 0 <= tcode < 52 and wrank + 1 == CARD_RANK[tcode] and wcol != CARD_COLOUR[tcode]:
                         moves.append(FastMove(MV_W2T, 0, di, len(state.waste) - 1, 1, wcode, False))
 
     # 5. Foundation -> Tableau (skip Aces and 2s — always strictly safe in foundation)

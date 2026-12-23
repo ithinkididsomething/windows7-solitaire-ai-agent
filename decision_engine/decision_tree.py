@@ -31,9 +31,11 @@ class DecisionNode:
     depth: int = 0
     visits: int = 0
     total_value: float = 0.0
+    prior: float = 0.5
     children: dict[FastMove, "DecisionNode"] = field(default_factory=dict)
     chance_outcomes: dict[FastMove, dict[int, ChanceNode]] = field(default_factory=dict)
     untried_moves: list[FastMove] = field(default_factory=list)
+    untried_priors: dict[FastMove, float] = field(default_factory=dict)
 
     @property
     def mean_value(self) -> float:
@@ -62,6 +64,13 @@ class DecisionNode:
             return float("inf")
         parent_n = self.parent.visits if self.parent and self.parent.visits > 0 else 1
         return self.mean_value + exploration_c * math.sqrt(math.log(max(1, parent_n)) / self.visits)
+
+    def puct_score(self, c_puct: float = 1.35) -> float:
+        """PUCT selection combining empirical Q(s,a) with learned policy prior P(s,a)."""
+        parent_n = self.parent.visits if self.parent and self.parent.visits > 0 else 1
+        u = c_puct * max(0.02, self.prior) * math.sqrt(float(parent_n)) / (1.0 + self.visits)
+        q = self.mean_value if self.visits > 0 else 0.5
+        return q + u
 
     def record_chance(self, move: FastMove, card_id: int, value: float) -> None:
         cmap = self.chance_outcomes.setdefault(move, {})
