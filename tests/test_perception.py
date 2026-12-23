@@ -93,6 +93,21 @@ def test_green_meadow_artwork_does_not_truncate_tableau_column():
     assert boxes[-1].y2 >= 565
 
 
+def test_top_row_outline_sliver_does_not_hide_tableau_column():
+    # Regression test for freshly dealt boards where a 4px bottom lip of an empty
+    # Foundation/Stock outline sits at the top of the tableau search region.
+    img = np.full((900, 300, 3), (38, 118, 28), dtype=np.uint8)
+    # 4px grey bottom border sliver from top-row card box at y=100..104
+    img[100:104, 50:260] = (180, 180, 180)
+    # Actual tableau card starts 60px lower
+    img[164:464, 50:260] = (248, 248, 248)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    felt_mask = cv2.inRange(hsv, np.array([35, 35, 30]), np.array([95, 255, 255]))
+    boxes = _find_card_bands(img, Box(50, 100, 210, 750), card_height=290, felt_hsv_mask=felt_mask)
+    assert len(boxes) == 1
+    assert boxes[0].y >= 160 and boxes[0].h >= 280
+
+
 def test_verify_move_allows_draw3_waste_underneath():
     expected = GameState(
         stock=tuple(Card.unknown(face_up=False) for _ in range(15)),

@@ -131,9 +131,11 @@ def _heuristic_prior_logits(state: FastState, moves: list[FastMove]) -> np.ndarr
             else:
                 s += 1.85
         elif k == MV_DRAW:
-            s += -0.6
+            # In Draw-1 every single stock card is directly accessible next pass, so probing
+            # stock carries less lockout risk than in Draw-3.
+            s += -0.25 if state.draw_mode == 1 else -0.75
         elif k == MV_RECYCLE:
-            s += -1.3 - min(1.5, state.stock_passes * 0.25)
+            s += (-0.9 if state.draw_mode == 1 else -1.35) - min(1.5, state.stock_passes * 0.25)
         elif k == MV_F2T:
             s += -1.8
         logits[i] = s

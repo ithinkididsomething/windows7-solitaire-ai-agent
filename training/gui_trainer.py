@@ -57,7 +57,7 @@ def _dismiss_dialog_enter() -> None:
 def run_real_gui_training(
     db: MemoryDB,
     num_games: int = 100,
-    draw_mode: int = 3,
+    draw_mode: int = 1,
     confirm_active_desktop: bool = False,
     config: AgentConfig | None = None,
     train_every: int = 10,

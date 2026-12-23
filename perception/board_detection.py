@@ -113,25 +113,34 @@ def _find_card_bands(
     # Use a low threshold (0.14) when tracking the contiguous column body:
     # green-meadow court cards (e.g. J♦, K♥) drop row_fill to ~0.35 inside their artwork,
     # whereas true empty green felt between column and status bar drops to ~0.00.
-    active_rows = np.where(row_fill > 0.14)[0]
-    if active_rows.size < max(10, int(card_height * 0.25)):
-        return []
-
-    # Take the FIRST contiguous non-felt block (allowing tiny <=8px gaps for rounded corners/borders).
-    # Never jump across empty green felt to the bottom status bar!
-    start_r = int(active_rows[0])
-    end_r = start_r
-    gap = 0
-    for r in range(start_r + 1, len(row_fill)):
+    min_block_h = max(10, int(card_height * 0.25))
+    n_rows = len(row_fill)
+    start_r = -1
+    end_r = -1
+    r = 0
+    while r < n_rows:
         if row_fill[r] > 0.14:
-            end_r = r
+            blk_start = r
+            blk_end = r
             gap = 0
-        else:
-            gap += 1
-            if gap > 8:
+            r += 1
+            while r < n_rows:
+                if row_fill[r] > 0.14:
+                    blk_end = r
+                    gap = 0
+                else:
+                    gap += 1
+                    if gap > 8:
+                        break
+                r += 1
+            # Skip tiny outline slivers (e.g. 4px bottom lip of top-row Stock/Foundation boxes)
+            if blk_end - blk_start >= min_block_h:
+                start_r, end_r = blk_start, blk_end
                 break
+        else:
+            r += 1
 
-    if end_r - start_r < max(10, int(card_height * 0.25)):
+    if start_r < 0:
         return []
 
     top_y = y1 + start_r
@@ -316,11 +325,14 @@ def detect_board(image_bgr: np.ndarray, config: PerceptionConfig | None = None) 
         spans, top_y, card_h = detected
         col_xs = [s[0] for s in spans]
         card_w = int(np.median([s[1] - s[0] for s in spans]))
-        # Detect tableau start Y cleanly from lower region
-        tab_strip = non_felt[min(image_bgr.shape[0] - 1, top_y + card_h + 6) : board.y2, board.x : board.x2]
+        # Guard against clipped top-row outlines slightly under-estimating card_h
+        card_h = max(card_h, int(round(card_w * 1.40)))
+        # Detect tableau start Y cleanly from lower region (skip 14px past top-row bottom border)
+        tab_search_y = min(image_bgr.shape[0] - 1, top_y + card_h + 14)
+        tab_strip = non_felt[tab_search_y : board.y2, board.x : board.x2]
         t_rows = np.where(np.mean(tab_strip > 0, axis=1) > 0.12)[0]
         if t_rows.size > 10:
-            tab_y = top_y + card_h + 6 + int(t_rows[0])
+            tab_y = tab_search_y + int(t_rows[0])
         else:
             tab_y = top_y + card_h + int(board.h * 0.055)
     else:
