@@ -348,12 +348,15 @@ def capture_window(window: WindowInfo, allow_printwindow_fallback: bool = True) 
     return img
 
 
-def bring_window_to_front(window: WindowInfo) -> None:
-    """Brings the Solitaire window to the foreground (used only during active Step/Autoplay)."""
+def bring_window_to_front(window: WindowInfo, maximize: bool = False) -> None:
+    """Brings the Solitaire window to the foreground (restoring if minimized)."""
     user32 = ctypes.windll.user32
+    SW_MAXIMIZE = 3
     SW_RESTORE = 9
-    if user32.IsIconic(window.hwnd):
-        user32.ShowWindow(window.hwnd, SW_RESTORE)
+    if window.is_minimized or user32.IsIconic(window.hwnd):
+        user32.ShowWindow(window.hwnd, SW_MAXIMIZE if maximize else SW_RESTORE)
+    elif maximize:
+        user32.ShowWindow(window.hwnd, SW_MAXIMIZE)
     user32.SetForegroundWindow(window.hwnd)
 
 

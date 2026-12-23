@@ -548,9 +548,16 @@ class SolitaireAgentGUI:
                 self._log("Run 'Analyse Live' first to inspect the board and plan a move.")
                 return
             win = find_solitaire_window(self.config.perception)
-            if win is None or win.is_minimized:
-                self._log("Solitaire window is not visible.")
+            if win is None:
+                self._log("Solitaire window is not open.")
                 return
+            if win.is_minimized:
+                bring_window_to_front(win, maximize=True)
+                time.sleep(0.30)
+                win = find_solitaire_window(self.config.perception)
+                if win is None or win.is_minimized:
+                    self._log("Could not restore Solitaire window.")
+                    return
 
             move = self._last_decision.selected_move
             self._set_status("Executing move…", "#78350f", "#fde68a")
@@ -600,9 +607,9 @@ class SolitaireAgentGUI:
                 visited_zhashes: set[int] = set()
                 self._log("=== Autoplay started (fast template mode + anti-ping-pong + loop guard) ===")
                 win0 = find_solitaire_window(self.config.perception)
-                if win0 is not None and not win0.is_minimized:
-                    bring_window_to_front(win0)
-                    time.sleep(0.15)
+                if win0 is not None:
+                    bring_window_to_front(win0, maximize=True)
+                    time.sleep(0.25)
                 consecutive_replans = 0
                 moves_done = 0
                 cached_img: np.ndarray | None = None
@@ -610,9 +617,19 @@ class SolitaireAgentGUI:
                 while not self._stop_event.is_set() and moves_done < self.config.execution.max_total_moves:
                     turn_start = time.perf_counter()
                     win = find_solitaire_window(self.config.perception)
-                    if win is None or win.is_minimized:
-                        self._log("Solitaire window lost. Stopping.")
+                    if win is None:
+                        self._log("Solitaire window closed. Stopping.")
                         break
+                    if win.is_minimized:
+                        self._log("Solitaire was minimized — restoring & maximizing…")
+                        bring_window_to_front(win, maximize=True)
+                        time.sleep(0.30)
+                        win = find_solitaire_window(self.config.perception)
+                        if win is None or win.is_minimized:
+                            self._log("Could not restore Solitaire window. Stopping.")
+                            break
+                        cached_img = None
+                        cached_recon = None
                     if has_child_dialog(win.pid):
                         self._log("WINDOWS 7 SOLITAIRE DIALOG DETECTED (e.g. No more useful moves). Stopping.")
                         self._set_status("Win7 dialog — stopped", "#78350f", "#fde68a")
