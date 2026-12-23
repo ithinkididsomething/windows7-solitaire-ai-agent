@@ -178,3 +178,39 @@ def test_loop_breaker_skips_same_card_bounce_and_draw_loop():
     sim, reason = ctrl2.is_similar_to_recent(FastMove(MV_DRAW, 0, 0, -1, 3, -1, False))
     assert sim is True
     assert "draw" in reason.lower()
+
+
+def test_sideways_tableau_shuffle_loses_to_stock_draw():
+    # Exact pattern from rea_1798033943696_3f837022:
+    # Moving 10C from JH to JD exposes JH (not a foundation card, no waste card to land)
+    # -> pure sideways shuffle must score BELOW drawing from stock!
+    gs = GameState(
+        stock=(Card(SPADES, 4, False), Card(HEARTS, 5, False), Card(CLUBS, 6, False)),
+        draw_mode=3,
+        tableau=(
+            (Card.unknown(False), Card(HEARTS, 11, True), Card(CLUBS, 10, True), Card(DIAMONDS, 9, True)),
+            (Card.unknown(False), Card(DIAMONDS, 11, True)),
+            (), (), (), (), (),
+        ),
+    )
+    engine = AnytimeEngine(budget=LatencyBudget(search_ms=20.0, eval_ms=5.0))
+    dec = engine.decide_from_game_state(gs, top_k=5)
+    assert dec.selected_move is not None
+    assert dec.selected_move.kind == "draw_stock"
+
+
+def test_multi_card_bounce_detected_over_12_move_window():
+    ctrl = LoopController()
+    c10c = Card(CLUBS, 10, True).card_id
+    c6s = Card(SPADES, 6, True).card_id
+    c9s = Card(SPADES, 9, True).card_id
+    # Interleave different cards so the 4-move window would have missed c10c repeating
+    ctrl.record_move(FastMove(MV_T2T, 0, 3, 1, 7, c10c, False))
+    ctrl.record_move(FastMove(MV_T2T, 5, 6, 1, 1, c9s, False))
+    ctrl.record_move(FastMove(MV_T2T, 0, 2, 1, 3, c6s, False))
+    ctrl.record_move(FastMove(MV_T2T, 3, 0, 1, 7, c10c, False))
+    ctrl.record_move(FastMove(MV_T2T, 6, 5, 1, 1, c9s, False))
+    ctrl.record_move(FastMove(MV_T2T, 2, 0, 1, 3, c6s, False))
+    sim, reason = ctrl.is_similar_to_recent(FastMove(MV_T2T, 0, 3, 1, 7, c10c, False), window=12)
+    assert sim is True
+    assert "repeatedly" in reason.lower()

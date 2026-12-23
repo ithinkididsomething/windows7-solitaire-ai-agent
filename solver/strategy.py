@@ -235,18 +235,17 @@ def immediate_move_score(
                 if code_is_known_up(wc) and CARD_RANK[wc] + 1 == ex_rank and CARD_COLOUR[wc] != ex_col:
                     bonus += 58.0
                     reasons.append("opens landing spot to pull waste card")
-        # Reward building longer alternating rows
+        # Reward building longer alternating rows ONLY when the move actually unlocks something.
+        if not reasons:
+            # Pure sideways shuffle between equivalent parents (e.g. 10C from JH to JD):
+            # accomplishes nothing and causes infinite tableau ping-pong loops!
+            return -18.0, "Pointless sideways tableau shuffle (exposes nothing useful)", 25.0
+
         new_row_len = len(dst) + move.num_cards
         if new_row_len >= 3:
-            bonus += min(24.0, new_row_len * 4.0)
-            if not reasons:
-                reasons.append("builds longer alternating row")
+            bonus += min(20.0, new_row_len * 3.0)
 
-        reason = (
-            "Setup move: " + ", ".join(reasons)
-            if reasons
-            else "Reorganizes tableau sequence"
-        )
+        reason = "Setup move: " + ", ".join(reasons)
         return 48.0 + bonus, reason, 0.0
 
     if k == MV_W2T:

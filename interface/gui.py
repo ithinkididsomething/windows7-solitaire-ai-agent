@@ -767,7 +767,7 @@ class SolitaireAgentGUI:
                         self._log(f"DEFEAT / STUCK: Identical state {decision.state_id[:8]} repeated {same_state_streak}x consecutively. Stopping.")
                         self._set_status("Stuck — stopped", "#7f1d1d", "#fecaca")
                         break
-                    if self.memory.draws_since_progress >= 36:
+                    if self.memory.draws_since_progress >= 28:
                         self._log(f"DEFEAT / NO PROGRESS: {self.memory.draws_since_progress} consecutive stock draws with no playable moves. Stopping.")
                         self._set_status("No moves — stopped", "#7f1d1d", "#fecaca")
                         break
@@ -783,17 +783,29 @@ class SolitaireAgentGUI:
                         self._set_status("No path found", "#7f1d1d", "#fecaca")
                         break
 
-                    similar, sim_reason = self.loop_ctrl.is_similar_to_recent(chosen_cand.move)
+                    similar, sim_reason = self.loop_ctrl.is_similar_to_recent(chosen_cand.move, window=12)
                     if similar:
-                        # Never escape a loop by pulling cards back from foundation or picking a -500 revisit move
+                        # Never escape a loop by pulling cards back from foundation, picking a -500 revisit move,
+                        # or doing another pointless sideways tableau shuffle.
                         safe_pool = [
                             c for c in decision.ranked_moves
-                            if c.move.kind != 4 and c.risk_penalty < 400.0
+                            if c.move.kind != 4
+                            and c.risk_penalty < 400.0
+                            and not (c.move.kind == 0 and not c.move.reveals_hidden and c.immediate_score < 0.0)
                         ]
-                        alt = self.loop_ctrl.select_loop_breaking_move(safe_pool)
+                        alt = self.loop_ctrl.select_loop_breaking_move(safe_pool, window=12)
                         if alt is not None:
                             self._log(f"  LOOP BREAKER ({sim_reason}) -> #{alt.rank}: {alt.move_str}")
                             chosen_cand = alt
+                        elif chosen_cand.move.kind == 0 and not chosen_cand.move.reveals_hidden:
+                            draw_alt = next((c for c in decision.ranked_moves if c.move.kind in (5, 6)), None)
+                            if draw_alt is not None:
+                                self._log(f"  LOOP BREAKER ({sim_reason}) -> draw instead of sideways shuffle")
+                                chosen_cand = draw_alt
+                            else:
+                                self._log(f"STUCK IN TABLEAU CYCLE ({sim_reason}). Stopping safely.")
+                                self._set_status("Loop stopped", "#7f1d1d", "#fecaca")
+                                break
                         elif chosen_cand.move.kind in (5, 6):
                             # Keep playing draws until Win7 Solitaire pops up its native dialog.
                             pass

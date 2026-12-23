@@ -223,8 +223,14 @@ class AnytimeEngine:
                     imm_score -= 350.0
                     risk += 350.0
                     reason = "Future move set maps back into a loop"
-            # When escaping a loop context, explicitly favor novel legal board moves never played before.
-            elif (avoid or played) and fm.kind in (0, 1, 2, 3) and move_sig not in played:
+            # When escaping a loop context, explicitly favor novel PRODUCTIVE board moves.
+            # Never boost pointless sideways tableau shuffles just because (src, dst) wasn't tried yet.
+            elif (
+                (avoid or played)
+                and fm.kind in (0, 1, 2, 3)
+                and move_sig not in played
+                and (fm.kind != 0 or fm.reveals_hidden or imm_score >= 48.0)
+            ):
                 imm_score += 24.0
                 reason = f"{reason} (novel move)"
 
