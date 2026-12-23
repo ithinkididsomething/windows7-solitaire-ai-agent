@@ -374,6 +374,25 @@ def set_window_exclude_from_capture(hwnd: int, exclude: bool = True) -> bool:
         return False
 
 
+def is_win_key_pressed() -> bool:
+    """Returns True if either Left or Right Windows key is currently pressed."""
+    user32 = ctypes.windll.user32
+    VK_LWIN = 0x5B
+    VK_RWIN = 0x5C
+    return bool((user32.GetAsyncKeyState(VK_LWIN) & 0x8000) or (user32.GetAsyncKeyState(VK_RWIN) & 0x8000))
+
+
+def is_focus_on_allowed_window(allowed_hwnds: set[int]) -> bool:
+    """Returns True if the current foreground window belongs to `allowed_hwnds`."""
+    try:
+        fg = int(ctypes.windll.user32.GetForegroundWindow())
+        if fg == 0:
+            return False
+        return fg in allowed_hwnds
+    except Exception:
+        return True
+
+
 def capture_full_screen() -> np.ndarray:
     """Captures the primary monitor as a BGR numpy array."""
     enable_dpi_awareness()

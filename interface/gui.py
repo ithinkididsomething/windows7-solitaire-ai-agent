@@ -27,6 +27,8 @@ from perception.screen_capture import (
     find_solitaire_window,
     has_child_dialog,
     inspect_desktop,
+    is_focus_on_allowed_window,
+    is_win_key_pressed,
     set_window_exclude_from_capture,
 )
 from perception.state_reconstruction import ReconstructionResult, StateReconstructor
@@ -607,19 +609,38 @@ class SolitaireAgentGUI:
                 visited_zhashes: set[int] = set()
                 self._log("=== Autoplay started (fast template mode + anti-ping-pong + loop guard) ===")
                 win0 = find_solitaire_window(self.config.perception)
+                allowed_hwnds: set[int] = set()
+                try:
+                    allowed_hwnds.add(int(self.root.wm_frame(), 16))
+                    allowed_hwnds.add(int(self.root.winfo_id()))
+                except Exception:
+                    pass
                 if win0 is not None:
+                    allowed_hwnds.add(int(win0.hwnd))
                     bring_window_to_front(win0, maximize=True)
                     time.sleep(0.25)
                 consecutive_replans = 0
                 moves_done = 0
                 cached_img: np.ndarray | None = None
                 cached_recon: ReconstructionResult | None = None
+                last_seen_state_id: str = ""
+                same_state_streak: int = 0
                 while not self._stop_event.is_set() and moves_done < self.config.execution.max_total_moves:
                     turn_start = time.perf_counter()
+                    # Immediate user-interrupt guard: Windows key or Alt+Tab / window switch
+                    if is_win_key_pressed():
+                        self._log("STOPPED: Windows key pressed.")
+                        self._set_status("Stopped: Win key", "#78350f", "#fde68a")
+                        break
+                    if allowed_hwnds and not is_focus_on_allowed_window(allowed_hwnds):
+                        self._log("STOPPED: Active window/tab changed away from Solitaire.")
+                        self._set_status("Stopped: focus changed", "#78350f", "#fde68a")
+                        break
                     win = find_solitaire_window(self.config.perception)
                     if win is None:
                         self._log("Solitaire window closed. Stopping.")
                         break
+                    allowed_hwnds.add(int(win.hwnd))
                     if win.is_minimized:
                         self._log("Solitaire was minimized — restoring & maximizing…")
                         bring_window_to_front(win, maximize=True)
@@ -676,9 +697,22 @@ class SolitaireAgentGUI:
                     self._update_metrics(recon.state, len(legal), decision, insight)
 
                     loop_reason = self.memory.should_stop_for_loop(decision.state_id)
+                    if decision.state_id == last_seen_state_id:
+                        same_state_streak += 1
+                    else:
+                        last_seen_state_id = decision.state_id
+                        same_state_streak = 1
+                    if same_state_streak >= 6:
+                        self._log(f"DEFEAT / STUCK: Identical state {decision.state_id[:8]} repeated {same_state_streak}x consecutively. Stopping.")
+                        self._set_status("Stuck — stopped", "#7f1d1d", "#fecaca")
+                        break
+                    if self.memory.draws_since_progress >= 36:
+                        self._log(f"DEFEAT / NO PROGRESS: {self.memory.draws_since_progress} consecutive stock draws with no playable moves. Stopping.")
+                        self._set_status("No moves — stopped", "#7f1d1d", "#fecaca")
+                        break
                     if loop_reason is not None:
-                        # Log the cycle warning but keep playing until Win7 pops up its dialog (or user stops).
-                        self._log(f"  [LOOP INFO] {loop_reason} — continuing until Win7 dialog.")
+                        # Log the cycle warning while still allowing valid full stock passes.
+                        self._log(f"  [LOOP INFO] {loop_reason}")
 
                     if insight.newly_revealed:
                         self._log(f"  NEWLY REVEALED: {', '.join(insight.newly_revealed)}")
