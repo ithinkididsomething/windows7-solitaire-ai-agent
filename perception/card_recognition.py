@@ -426,7 +426,12 @@ class CardRecognizer:
         allowed_suits = (HEARTS, DIAMONDS) if colour == 0 else (CLUBS, SPADES) if colour == 1 else None
         suit_bank = self.suit_top_templates if is_partial_suit else self.suit_templates
         suit, s_conf = self._match_bank(suit_glyph, suit_bank, allowed_keys=allowed_suits)
-        if not is_partial_suit:
+        if is_partial_suit:
+            # Many overlapped Win7 cards expose ~75-90% of the suit pip; compare full templates too.
+            full_suit, full_s_conf = self._match_bank(suit_glyph, self.suit_templates, allowed_keys=allowed_suits)
+            if full_s_conf > s_conf:
+                suit, s_conf = full_suit, full_s_conf
+        else:
             fb_suit, fb_s_conf = self._match_bank(suit_glyph, self.fallback_suit_templates, allowed_keys=allowed_suits)
             if fb_s_conf > s_conf + 0.08:
                 suit, s_conf = fb_suit, fb_s_conf
