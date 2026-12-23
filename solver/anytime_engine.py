@@ -111,6 +111,7 @@ class AnytimeEngine:
         state: GameState,
         top_k: int = 5,
         avoid_hashes: set[int] | None = None,
+        played_move_sigs: set[tuple[int, int, int, int]] | None = None,
     ) -> DecisionResult:
         t0 = time.perf_counter()
         fstate = from_game_state(state)
@@ -121,7 +122,41 @@ class AnytimeEngine:
             pre_elapsed_update_ms=update_ms,
             avoid_hashes=avoid_hashes,
             game_state=state,
+            played_move_sigs=played_move_sigs,
         )
+
+    def _predicts_future_loop(
+        self,
+        start_state: FastState,
+        avoid: set[int],
+        max_plies: int = 3,
+    ) -> bool:
+        """Maps up to `max_plies` future moves to detect if a branch collapses into a loop.
+
+        Stops early (returns False) if the branch wins, reveals a hidden card,
+        advances a foundation, or has an unvisited non-draw continuation.
+        """
+        if start_state.is_won or start_state.zhash in avoid:
+            return start_state.zhash in avoid and not start_state.is_won
+
+        local_path = {start_state.zhash}
+        cur = start_state
+        for _ in range(max_plies):
+            mvs = generate_fast_moves(cur, allow_foundation_rollback=False)
+            if not mvs:
+                return False
+            # Any move revealing a hidden card or advancing a foundation is genuine progress
+            if any(m.reveals_hidden or m.kind in (2, 3) for m in mvs):
+                return False
+            next_states = [apply_fast_move(cur, m) for m in mvs if m.kind not in (5, 6)]
+            if not next_states:
+                return False
+            novel = [ns for ns in next_states if ns.zhash not in avoid and ns.zhash not in local_path]
+            if not novel:
+                return True
+            cur = max(novel, key=lambda ns: evaluate_fast_state(ns, self.weights))
+            local_path.add(cur.zhash)
+        return False
 
     def decide(
         self,
@@ -130,6 +165,7 @@ class AnytimeEngine:
         pre_elapsed_update_ms: float = 0.0,
         avoid_hashes: set[int] | None = None,
         game_state: GameState | None = None,
+        played_move_sigs: set[tuple[int, int, int, int]] | None = None,
     ) -> DecisionResult:
         total_start = time.perf_counter()
         # Allocate actual search deadline inside the 100ms total budget.
@@ -168,15 +204,29 @@ class AnytimeEngine:
         ev_start = time.perf_counter()
         candidate_info: list[tuple[FastMove, float, str, float, FastState, float]] = []
         avoid = avoid_hashes or set()
+        played = played_move_sigs or set()
         for fm in legal:
             imm_score, reason, risk = immediate_move_score(state, fm, self.weights)
             child = apply_fast_move(state, fm)
             child_eval = evaluate_fast_state(child, self.weights)
-            # Heavily penalize returning to an already-visited state (prevents T1<->T6 ping-pong loops).
+            move_sig = (fm.kind, fm.src, fm.dst, fm.card_id)
+
+            # Heavily penalize returning to an already-visited state (prevents ping-pong loops).
             if child.zhash in avoid and not child.is_won:
                 imm_score -= 500.0
                 risk += 500.0
                 reason = "Revisiting previous board state (loop penalty)"
+            # Map future move sets to catch multi-step loops before committing.
+            elif avoid and fm.kind not in (2, 3, 5, 6) and not fm.reveals_hidden:
+                if self._predicts_future_loop(child, avoid | {state.zhash}, max_plies=3):
+                    imm_score -= 350.0
+                    risk += 350.0
+                    reason = "Future move set maps back into a loop"
+            # When escaping a loop context, explicitly favor novel legal board moves never played before.
+            elif (avoid or played) and fm.kind in (0, 1, 2, 3) and move_sig not in played:
+                imm_score += 24.0
+                reason = f"{reason} (novel move)"
+
             candidate_info.append((fm, imm_score, reason, risk, child, child_eval))
 
         candidate_info.sort(key=lambda item: (item[1] * 0.45 + item[5] * 0.55), reverse=True)

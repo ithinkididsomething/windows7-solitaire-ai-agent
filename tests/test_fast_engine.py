@@ -113,3 +113,34 @@ def test_foundation_move_maps_suit_to_physical_pile_index():
     assert dec.selected_move.kind == "waste_to_foundation"
     assert dec.selected_move.dest_index == 0  # Foundation 1 (Clubs), NOT Foundation 3 (Spades)
     assert is_valid_move(gs, dec.selected_move) is True
+
+
+def test_future_loop_mapper_prefers_novel_king_line_over_loop_and_draw():
+    from engine.card import CLUBS, DIAMONDS, HEARTS, SPADES, Card
+    from engine.fast_state import MV_T2T, apply_fast_move, from_game_state
+
+    # Board has: T1=7H, T2=8S, T3=8C (ping-pongable), empty T4, Waste=KD (new King line!), Stock=unknowns
+    gs = GameState(
+        stock=tuple(Card.unknown(False) for _ in range(12)),
+        waste=(Card(DIAMONDS, 13, True),),
+        tableau=(
+            (Card(HEARTS, 7, True),),
+            (Card(SPADES, 8, True),),
+            (Card(CLUBS, 8, True),),
+            (), (), (), (),
+        ),
+    )
+    fs = from_game_state(gs)
+    # Mark moving 7H -> T2 as already visited
+    from engine.fast_state import FastMove
+    loop_mv = FastMove(MV_T2T, 0, 1, 0, 1, Card(HEARTS, 7, True).card_id, False)
+    visited = {apply_fast_move(fs, loop_mv).zhash}
+    played = {(MV_T2T, 0, 1, Card(HEARTS, 7, True).card_id)}
+
+    dec = AnytimeEngine(budget=LatencyBudget(search_ms=30.0, eval_ms=5.0)).decide_from_game_state(
+        gs, top_k=5, avoid_hashes=visited, played_move_sigs=played
+    )
+    assert dec.selected_move is not None
+    # Must choose the novel King-line move (Waste KD -> empty column), NOT the looping 7H move or Draw!
+    assert dec.selected_move.kind == "waste_to_tableau"
+    assert dec.selected_move.card.rank == 13

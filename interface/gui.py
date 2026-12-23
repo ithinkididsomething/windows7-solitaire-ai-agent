@@ -607,6 +607,7 @@ class SolitaireAgentGUI:
                 self.memory.reset()
                 self.loop_ctrl.reset()
                 visited_zhashes: set[int] = set()
+                played_move_sigs: set[tuple[int, int, int, int]] = set()
                 self._log("=== Autoplay started (fast template mode + anti-ping-pong + loop guard) ===")
                 win0 = find_solitaire_window(self.config.perception)
                 allowed_hwnds: set[int] = set()
@@ -687,6 +688,7 @@ class SolitaireAgentGUI:
                         recon.state,
                         top_k=max(5, len(legal)),
                         avoid_hashes=visited_zhashes,
+                        played_move_sigs=played_move_sigs,
                     )
                     visited_zhashes.add(int(decision.state_id, 16))
                     self._last_decision = decision
@@ -772,8 +774,11 @@ class SolitaireAgentGUI:
                     self._log("  " + ver.summary())
                     if ver.verified:
                         consecutive_replans = 0
-                        # Only record moves in loop_ctrl once execution is verified on screen!
+                        # Only record moves in loop_ctrl & novel-move set once execution is verified on screen!
                         self.loop_ctrl.record_move(chosen_cand.move)
+                        cm = chosen_cand.move
+                        if cm.kind not in (5, 6):
+                            played_move_sigs.add((cm.kind, cm.src, cm.dst, cm.card_id))
                         self._last_state = after_recon.state
                         # Reuse the already-captured & reconstructed post-move state next turn!
                         cached_img = after_img
