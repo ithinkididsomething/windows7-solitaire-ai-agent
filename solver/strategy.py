@@ -34,8 +34,8 @@ class StrategyWeights:
 
     foundation_progress: float = 120.0
     safe_foundation_bonus: float = 35.0
-    hidden_card_penalty: float = 95.0
-    hidden_depth_quad_penalty: float = 3.5
+    hidden_card_penalty: float = 145.0
+    hidden_depth_quad_penalty: float = 5.5
     empty_column_value: float = 55.0
     empty_with_king_bonus: float = 42.0
     sequence_mobility: float = 6.5
@@ -176,17 +176,19 @@ def immediate_move_score(
         safe = cid >= 0 and is_safe_foundation_fast(cid, state.foundations)
         rank = CARD_RANK[cid] if cid >= 0 else 0
         # Delaying unsafe higher-rank promotions preserves crucial tableau landing spots.
-        base = 142.0 if (safe or rank <= 2) else 76.0
+        base = 128.0 if (safe or rank <= 2) else 72.0
         risk = 0.0 if (safe or rank <= 2) else w.risk_unsafe_foundation
         if move.reveals_hidden:
-            return base + w.info_gain_reveal + 30.0, "Advances foundation and reveals hidden card", risk
+            hidden_in_src = sum(1 for c in state.tableau[move.src] if not code_is_face_up(c))
+            return base + w.info_gain_reveal + 65.0 + hidden_in_src * 10.0, "Advances foundation and reveals hidden card", risk
         reason = "Safe foundation advancement" if (safe or rank <= 2) else "Unsafe foundation advance (may block tableau)"
         return base - risk, reason, risk
 
     if k == MV_W2F:
         safe = cid >= 0 and is_safe_foundation_fast(cid, state.foundations)
         rank = CARD_RANK[cid] if cid >= 0 else 0
-        base = 138.0 if (safe or rank <= 2) else 72.0
+        # Prefer revealing hidden tableau cards before pulling new cards from Waste.
+        base = 112.0 if (safe or rank <= 2) else 60.0
         risk = 0.0 if (safe or rank <= 2) else w.risk_unsafe_foundation
         reason = "Safe waste-to-foundation advance" if (safe or rank <= 2) else "Unsafe waste-to-foundation (check tableau need)"
         return base - risk, reason, risk
@@ -197,12 +199,12 @@ def immediate_move_score(
         dst_empty = len(dst) == 0
         if move.reveals_hidden:
             hidden_in_src = sum(1 for c in src if not code_is_face_up(c))
-            return 134.0 + hidden_in_src * 8.0, "Reveals hidden card and improves mobility", 0.0
+            return 172.0 + hidden_in_src * 12.0, "Reveals hidden card (deep stack priority)", 0.0
         if dst_empty and cid >= 0 and CARD_RANK[cid] == 13:
             if move.card_idx > 0:
                 from decision_engine.strategic_evaluator import evaluate_king_choice
                 k_bonus = evaluate_king_choice(state, cid) * 0.45
-                return 85.0 + k_bonus, "Moves King sequence to open column to free cards underneath", 0.0
+                return 96.0 + k_bonus, "Moves King sequence to open column to free cards underneath", 0.0
             return -55.0, "Redundant King transfer between empty columns", 45.0
         if move.card_idx == 0:
             has_waiting_king = any(
@@ -210,7 +212,7 @@ def immediate_move_score(
                 for col in state.tableau
                 for i in range(len(col))
             ) or (bool(state.waste) and code_is_known_up(state.waste[-1]) and CARD_RANK[state.waste[-1]] == 13)
-            return (92.0 if has_waiting_king else 58.0), (
+            return (98.0 if has_waiting_king else 62.0), (
                 "Creates useful empty column for waiting King" if has_waiting_king else "Creates empty tableau column"
             ), 0.0
 
@@ -249,9 +251,18 @@ def immediate_move_score(
 
     if k == MV_W2T:
         dst_empty = len(state.tableau[move.dst]) == 0
+        has_hidden = state.hidden_tableau_count > 0
         if dst_empty and cid >= 0 and CARD_RANK[cid] == 13:
-            return 100.0, "Places King from waste into empty column", 0.0
-        return 90.0, "Moves waste card into tableau and unlocks card underneath", 0.0
+            return (62.0 if has_hidden else 95.0), "Places King from waste into empty column", 0.0
+        # Bringing new cards from Waste onto the tableau is valuable when no reveal move
+        # is available, but must NOT crowd the board ahead of revealing hidden cards.
+        base_w2t = 52.0 if has_hidden else 88.0
+        # Bonus if this waste card directly enables uncovering a hidden card (opposite-color
+        # target on top of a hidden column so a tableau card can land on it next).
+        dst_col = state.tableau[move.dst]
+        if has_hidden and dst_col and any(not code_is_face_up(c) for c in dst_col):
+            base_w2t += 14.0
+        return base_w2t, "Moves waste card into tableau (secondary to revealing hidden cards)", 0.0
 
     if k == MV_DRAW:
         return 5.0, "Draws from stock (no stronger playable board move)", 12.0
